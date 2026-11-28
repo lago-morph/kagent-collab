@@ -1,0 +1,3 @@
+# beads (bd) runtime files
+*.gate.lock*
+.beads-credential-key
