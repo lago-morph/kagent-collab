@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "server",
+  "dolt_database": "kagent-collab",
+  "project_id": "df757cef-669d-4edd-b5d3-bb321243f350"
+}

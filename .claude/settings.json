@@ -1,0 +1,97 @@
+{
+  "env": {
+    "BEADS_DOLT_SERVER_MODE": "1",
+    "BEADS_DOLT_AUTO_START": "0",
+    "BD_NO_REMOTE_ADOPT": "1"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/beads/beads.sh\" session-start",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/beads/beads.sh\" status"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/beads/beads.sh\" prepush-hook"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(bash .claude/beads/beads.sh:*)",
+      "Bash(bash \"$CLAUDE_PROJECT_DIR/.claude/beads/beads.sh\":*)",
+      "Bash(bd ready:*)",
+      "Bash(bd show:*)",
+      "Bash(bd list:*)",
+      "Bash(bd search:*)",
+      "Bash(bd count:*)",
+      "Bash(bd status:*)",
+      "Bash(bd statuses:*)",
+      "Bash(bd types:*)",
+      "Bash(bd blocked:*)",
+      "Bash(bd stale:*)",
+      "Bash(bd history:*)",
+      "Bash(bd children:*)",
+      "Bash(bd graph:*)",
+      "Bash(bd epic:*)",
+      "Bash(bd info:*)",
+      "Bash(bd where:*)",
+      "Bash(bd version:*)",
+      "Bash(bd lint:*)",
+      "Bash(bd create:*)",
+      "Bash(bd update:*)",
+      "Bash(bd close:*)",
+      "Bash(bd reopen:*)",
+      "Bash(bd unclaim:*)",
+      "Bash(bd assign:*)",
+      "Bash(bd priority:*)",
+      "Bash(bd defer:*)",
+      "Bash(bd undefer:*)",
+      "Bash(bd comment:*)",
+      "Bash(bd comments:*)",
+      "Bash(bd note:*)",
+      "Bash(bd label:*)",
+      "Bash(bd tag:*)",
+      "Bash(bd dep:*)",
+      "Bash(bd link:*)",
+      "Bash(bd duplicate:*)",
+      "Bash(bd supersede:*)"
+    ],
+    "deny": [
+      "Bash(bd init:*)",
+      "Bash(bd bootstrap:*)",
+      "Bash(bd sync:*)",
+      "Bash(bd dolt start:*)",
+      "Bash(bd dolt stop:*)",
+      "Bash(bd dolt killall:*)",
+      "Bash(bd dolt push:*)",
+      "Bash(bd dolt pull:*)",
+      "Bash(bd doctor --fix:*)",
+      "Bash(bd migrate:*)",
+      "Bash(dolt sql-server:*)",
+      "Bash(dolt clone:*)"
+    ]
+  }
+}
