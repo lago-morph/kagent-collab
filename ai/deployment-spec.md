@@ -240,6 +240,8 @@ server {
 
 The kagent UI's nginx always forwards `Authorization` to the controller on `/api/`, `/a2a/` and `/mcp` (`helm/kagent/values.yaml`, `ui.additionalForwardedHeaders`). The UI's `/oauth2/userinfo` lookup gets `index.html` back, which the UI treats as "unsecured": no user is shown and no redirect happens (`docs/architecture/oidc-proxy-authentication.md`). The phase-0 spike "trusted-proxy works with the UI and the proxy" checks that chat, the session sidebar and proxy-created sessions all work this way.
 
+Spike result (2026-11-29, `ai/spikes/README.md`): with the token injected, the UI lists Agents; without it, it lists none. A bare `X-User-Id` gets 401. **Switch the mode before creating any demo sessions.** Sessions created in insecure mode are owned by the raw user ID and can't be seen by the trusted-proxy principal (`PrincipalID(trusted-proxy:<iss>, sub)`).
+
 **Fallback to insecure.** Use it if the spike fails. Three changes, and nothing else moves:
 
 1. `deploy/kind/kagent-values-insecure.yaml` contains only `config: {server: {auth: {mode: insecure}}}`. List it after `kagent-values.yaml` in `kagent-cli.yaml`, then re-run the install command from 2.3.

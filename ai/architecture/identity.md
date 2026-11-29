@@ -206,7 +206,7 @@ The front that injects the UI's JWT (`kagent-front`, laptop and EC2) is in [depl
 | --- | --- | --- | --- |
 | Resolution | `(session_id, actorUID)` | min(`identity.cacheTTL`, default 60 s; token `exp`) | Single-flight on misses. Failures are never cached, so a session created a moment ago resolves on its first call. Label edits on the caller's Agent take effect within the TTL |
 | Session lookup | `(agent ns/name, session_id)` | 10 s, positive results only | So a burst of sends to one session costs one scan |
-| JWKS | issuer | fixed 1 min refresh (upstream) | Rotation: Substrate publishes new keys at least a minute ahead |
+| JWKS | issuer discovery `jwks_uri` (measured: `https://idp.ate-system.svc/openid/v1/jwks`; `/.well-known/jwks.json` is 404) | fixed 1 min refresh (upstream) | Rotation: Substrate publishes new keys at least a minute ahead |
 | Owner JWT | file | re-read on change | trusted-proxy only |
 
 The token itself is not a cache key and is not stored. Each request is verified locally first, so a cache hit never skips signature and expiry checks.
