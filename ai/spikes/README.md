@@ -36,6 +36,28 @@ Measured on the laptop sandbox (WSL2, kernel 6.18.58.1-microsoft-standard-WSL2) 
 | kagent harness (`kagent-default`, Go ADK) with an Anthropic key, and `stream` | **Works, and gives one part.** With ModelConfig `default-model-config` (Anthropic `claude-haiku-4-5`, `stream: true`) and with `spike-haiku-nostream` (`stream: false`), the same three-sentence prompt completed with **1 artifact of 1 part** both times. `ModelConfig.stream` is documented as applying only to the kagent harness (CRD comment) and is compiled in `translator/adkconfig/builder.go:111-115`. Related kagent issues, all open:<br>- **#3759**: Claude harness long turns fail. It cites the hard-coded `--include-partial-messages` and 207 text artifacts per turn, and proposes coalescing deltas, with 'make --include-partial-messages configurable' as optional fix 4.<br>- **#3328**: streamed turns write the whole task to Postgres once per chunk (Go runtime); the reporter works around it with `stream: false`.<br>- **#3258**: the v1alpha3 field audit notes that `spec.stream` documents its kagent-only scope.<br>Nothing is filed for 'the Claude harness ignores `stream: false`' or 'streaming should default to false for headless sessions'. |
 | Cost hint | A trivial Claude-harness turn sends about 22k input tokens, mostly cached Claude Code system prompt. At Haiku rates that's well under a cent per turn. |
 
+## Harness swap impact analysis: kagent harness vs Claude harness (2026-11-29, no change made)
+
+Same cluster, same Anthropic ModelConfig (`claude-haiku-4-5`) and the same tests. Agents: `adk-a` (Harness `kagent-default`, image `golang-adk@sha256:d3b1151d…`) and `echo-b` (Harness `collab-claude`).
+
+| Test | kagent harness | Claude harness |
+| --- | --- | --- |
+| Turn latency, new session plus a one-line answer (4 runs each) | **1.6–1.8 s** | 4.6–5.8 s |
+| Reply shape, text-only answer | 1 artifact, **1 part** (stream true or false) | 1 artifact, 37 parts for three sentences (stream ignored) |
+| Reply shape with a tool call | 3 artifacts: [text + data(tool call)], [data(tool result)], [text], with whole text parts | similar artifacts; the text is fragmented |
+| Image tools | bash, busybox wget/tar/gzip/base64, git, sha256sum; no curl or python | identical set |
+| Shell tool for the model | yes (`bash` built-in; `runtimeDefaults.builtinTools.disableBash: false`) | yes (Claude Code Bash) |
+| Presigned RustFS download in a session | **pass** | pass |
+| base64 upload via `wget --post-file` | **pass** (405,649 bytes intact; base64 still needed, same busybox) | pass |
+| Actor JWT injected on MCP calls | **pass** (same claims, 900 s) | pass |
+| Trace continuity caller → controller → runtime | **pass** (`invoke_agent adk_a`, `generate_content claude-haiku-4-5`, `anthropic.messages.create`) | pass (`invoke_agent`, `chat`, `claude_code.*`) |
+| Reasoning | **off; not configurable** for Anthropic in v1.0.1 (no thinking field in AnthropicConfig; 0 reasoning tokens) | `MAX_THINKING_TOKENS` env works (53 reasoning tokens) |
+| Input tokens for a trivial turn | **1,869** (prompt caching off by default; `anthropic.promptCaching` available) | about 21.7k (mostly cached Claude Code system prompt) |
+| Task-store writes for "Say hi" with stream true | 16 UpdateTask calls (kagent issue #3328; `stream: false` reduces it) | per text delta |
+| Load, 10 concurrent sessions with a 40 s bash call | all completed; node 5.84 → **6.26 GiB** (+0.42); CPU spike about 5.5 cores at start | all completed; 5.67 → 7.11 GiB (+1.44) |
+
+Doc impact: see [harness-swap-doc-impact.md](harness-swap-doc-impact.md).
+
 ## Still open
 
 Nothing in phase 0 is waiting on the owner. The doc fixes found by these spikes are beads under epic `kc-1jk`.
