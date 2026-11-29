@@ -80,7 +80,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 
 | Term | Meaning |
 | --- | --- |
-| claim check | A short-lived (about 5 min) URL minted by the proxy, plus a ready-to-run busybox `command`. A **download claim check** (`object_fetch`) is a presigned RustFS GET. An **upload claim check** (`object_upload`) is a single-use token URL on the proxy, `POST /v1/claims/{token}`, which the session posts the tarball to with `wget --post-file`; the proxy streams it into RustFS (pending kc-5yj.12.26) |
+| claim check | A short-lived (about 5 min) URL minted by the proxy, plus a ready-to-run busybox `command`. A **download claim check** (`object_fetch`) is a presigned RustFS GET. An **upload claim check** (`object_upload`) is a single-use token URL on the proxy, `POST /v1/claims/{token}`, which the session posts the tarball to with `wget --post-file`; the proxy streams it into RustFS |
 | collab bucket | RustFS bucket `kagent-collab`. Keys `objectstores/<ns>/<store>/<object>.tar.gz` |
 | loaded object | An object a session fetched with `object_fetch` (state `issued`) |
 | uploaded object | An object a session uploaded with `object_upload`: state `issued` when the claim check is minted, `uploaded` once the proxy has written it to RustFS |

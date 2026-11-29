@@ -128,7 +128,7 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 - The agent downloads with a client in its harness image and expands the object into its persistent data directory.
 - **`object_upload` exists.** Same flow with policy verb `write`: the proxy returns a short-lived upload claim URL on the proxy and a command that packs a directory and posts it there; the proxy streams it into RustFS. Example: specialists upload incident-report objects that others (the responders) can read. Initial objects are still seeded with `make demo-seed`.
 - No off-the-shelf S3 MCP server.
-- Phase 0 measured: presigned GET from RustFS works (tampered and expired URLs are rejected). The harness image has no PUT-capable client, so uploads post the raw tarball with `wget --post-file` to a short-lived claim URL on the proxy, which streams it into RustFS (pending kc-5yj.12.26).
+- Phase 0 measured: presigned GET from RustFS works (tampered and expired URLs are rejected). The harness image has no PUT-capable client, so uploads post the raw tarball with `wget --post-file` to a short-lived claim URL on the proxy, which streams it into RustFS.
 - Because the proxy mints every claim check, it knows which objects each session has fetched and uploaded.
 
 ## Scenarios

@@ -149,7 +149,6 @@ Download failures happen in the session's shell, not in the tool: an expired URL
 
 ## object_upload
 
-(pending kc-5yj.12.26: the owner confirms this upload design.)
 
 Params: `store` (`ns/name` or bare name), `object` (same name rules as above).
 

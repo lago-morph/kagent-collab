@@ -197,7 +197,7 @@ The writer calls `channel_publish(payload)` with JSON in a small demo schema. Th
 
 Objects never pass through a tool result. A session that wants context calls `object_fetch`. The proxy verifies the JWT, resolves the session's Agent through kagent and checks the `ObjectStore` rules for `read`. It then returns a presigned RustFS download URL that is valid for about 5 minutes, plus a ready-to-run command. The agent downloads the object with busybox `wget` in its harness image and unpacks it into its persistent data directory, so the object survives the session's quiet periods between turns.
 
-Uploading works the same way in reverse. The session writes its files into an upload directory and calls `object_upload`. The proxy checks `write` and returns a short-lived, single-use upload URL on the proxy itself, plus a command that packs the directory and posts it there with busybox `wget` (the harness image has no client that can PUT to RustFS). The proxy streams the upload into RustFS with its own credentials (pending kc-5yj.12.26).
+Uploading works the same way in reverse. The session writes its files into an upload directory and calls `object_upload`. The proxy checks `write` and returns a short-lived, single-use upload URL on the proxy itself, plus a command that packs the directory and posts it there with busybox `wget` (the harness image has no client that can PUT to RustFS). The proxy streams the upload into RustFS with its own credentials.
 
 The proxy mints every claim check, so it knows which objects each session has fetched and uploaded, and the visualizer draws them. Details are in [architecture/object-store.md](architecture/object-store.md).
 

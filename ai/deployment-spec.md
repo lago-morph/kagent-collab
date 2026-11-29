@@ -354,7 +354,7 @@ Steps (in `make demo-up`; the bucket itself is created by `make demo-seed`):
 3. Apply EgressPolicy `collab-rustfs` in `kagent` with origin `http://rustfs.ate-system.svc:9000` and no authentication block. The Agents that download objects reference it from phase 5 (objects): `pr-reviewer` (`object_fetch`) and the two responders (reading incident reports). The specialists don't: their uploads go to the proxy. The signed host must be exactly `rustfs.ate-system.svc:9000` everywhere.
 4. `make demo-seed` (2.10) creates bucket `kagent-collab` if it is missing and uploads the seeded objects.
 
-Downloads use a presigned GET straight from RustFS (measured in phase 0: it works; tampered and expired URLs are rejected). The harness image has no client that can PUT, so uploads post the tarball with `wget --post-file` to a single-use claim URL on the proxy (`/v1/claims/{token}`), and the proxy streams it into RustFS with its own credentials (pending kc-5yj.12.26; [architecture/object-store.md](architecture/object-store.md#object_upload)).
+Downloads use a presigned GET straight from RustFS (measured in phase 0: it works; tampered and expired URLs are rejected). The harness image has no client that can PUT, so uploads post the tarball with `wget --post-file` to a single-use claim URL on the proxy (`/v1/claims/{token}`), and the proxy streams it into RustFS with its own credentials ([architecture/object-store.md](architecture/object-store.md#object_upload)).
 
 ### 2.8 The proxy: Deployment, Service, RBAC, RemoteMCPServer
 

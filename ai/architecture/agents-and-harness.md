@@ -64,7 +64,7 @@ spec:
 ```
 
 - **Model and reasoning.** The model stays configurable in the ModelConfig, as the owner asked. Reasoning lives in the Harness as `MAX_THINKING_TOKENS=1024`, the smallest thinking budget the API accepts. A phase-0 spike confirms Claude Code honours it in `-p` mode; if not, drop the variable and accept Haiku's default.
-- **No custom harness image.** busybox `wget`, `tar` and `sha256sum` in the stock Claude image (measured: no curl, python or node) are enough for both claim checks: a presigned RustFS GET for `object_fetch`, and `wget --post-file` to the proxy's claim URL for `object_upload` (pending kc-5yj.12.26, `object-store.md`). `workload.image` stays unset.
+- **No custom harness image.** busybox `wget`, `tar` and `sha256sum` in the stock Claude image (measured: no curl, python or node) are enough for both claim checks: a presigned RustFS GET for `object_fetch`, and `wget --post-file` to the proxy's claim URL for `object_upload` (`object-store.md`). `workload.image` stays unset.
 - `harnesses.enabled` in kagent's chart would also render a `claude-default` Harness; we use our own so the env var does not touch other agents.
 - The RemoteMCPServer origin is added to every agent's egress automatically, with the actor JWT injected (kagent translator `claude/mcp.go`).
 

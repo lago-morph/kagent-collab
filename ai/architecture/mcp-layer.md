@@ -195,7 +195,7 @@ Dispatch: `objects.Service.Fetch(ctx, principal, storeRef, object)`. The fetch i
 | `store` | string | required; `ns/name` or `name` |
 | `object` | string | required; object name, same rules as seeded names |
 
-Result: `{url, expires_at, source_dir, max_bytes, command}`. `url` is a single-use claim URL on the proxy, valid for about 5 minutes (the upload claim check, pending kc-5yj.12.26). `source_dir` is the upload directory `/data/workspace/upload/<store>/<object>/`, which the session fills before it runs `command`. `command` is one busybox shell line that packs `source_dir` and posts it with `wget -q --post-file=<file> -O- <url>`; the proxy streams it into RustFS.
+Result: `{url, expires_at, source_dir, max_bytes, command}`. `url` is a single-use claim URL on the proxy, valid for about 5 minutes (the upload claim check). `source_dir` is the upload directory `/data/workspace/upload/<store>/<object>/`, which the session fills before it runs `command`. `command` is one busybox shell line that packs `source_dir` and posts it with `wget -q --post-file=<file> -O- <url>`; the proxy streams it into RustFS.
 
 Errors: `invalid_argument`, `not_found` (store), `permission_denied` (enforce, phase 6 (enforcement for object stores); no URL is minted), `unavailable` (RustFS), `internal`.
 
