@@ -1,6 +1,6 @@
 # Identity
 
-Package: `internal/authn` (the ported verifier) and `internal/identity` (resolver, owner lookup, owner credentials).
+Package: `internal/authn` (the ported verifier) and `internal/identity` (resolver, owner lookup, owner credentials). Names follow the [glossary](../glossary.md).
 
 The identity component answers one question for every agent request: **which session, of which Agent, is calling?** It also supplies the one credential the proxy uses for its own calls to the kagent controller (the "owner" identity, which is the kagent UI user).
 
@@ -8,7 +8,7 @@ Nothing the caller puts in the request body or in other headers (`X-User-Id`, `M
 
 ## Responsibilities
 
-- Verify the Substrate actor JWT on every `/mcp` request (and on `object_fetch`, which is an MCP tool).
+- Verify the Substrate actor JWT on every `/mcp` request (including `object_fetch` and `object_upload`, which are MCP tools).
 - Resolve the verified actor to a session and an Agent through kagent's `AgentIdentityService/ResolveAgentIdentity`.
 - Look up any session by ID and Agent (the owner lookup shim), for the A2A forwarder's "this session belongs to `agent`" check.
 - Attach the owner credential to every controller call the proxy makes for itself (CreateSession, A2A SendMessage, ListSessions).
@@ -104,6 +104,8 @@ type OwnerAuth interface {
 }
 ```
 
+Owner credentials are separate from the A2A protocol header: the A2A client in `internal/kagent` also sets `A2A-Version: 1.0` on every A2A JSON-RPC call, because the controller answers `-32009 VERSION_NOT_SUPPORTED` without it (phase-0 spike, [a2a.md](a2a.md)).
+
 Errors are typed: `ErrUnauthenticated`, `ErrNotFound`, `ErrUpstream`. The MCP layer maps them to error codes.
 
 ## Verifier (ported `actor_jwt.go`)
@@ -196,14 +198,14 @@ The proxy acts as **the same user the kagent UI uses**, so proxy-created session
 
 The mode is the proxy config `owner.mode: trusted-proxy | insecure`, and it must match the controller's. At startup the proxy makes one `ListSessions{limit: 1}` call as the owner. If that returns `Unauthenticated`, the proxy logs "owner.mode does not match controller auth mode" and stays not-ready.
 
-The login front that produces the UI's JWT (`kagent-front`, laptop and EC2) is in [deployment-spec.md](../deployment-spec.md). The EC2 login front is still an open item there.
+The front that injects the UI's JWT (`kagent-front`, laptop and EC2) is in [deployment-spec.md](../deployment-spec.md). It is not a login: the EC2 demo has no login front at all.
 
 ## Caching
 
 | Cache | Key | TTL | Notes |
 | --- | --- | --- | --- |
 | Resolution | `(session_id, actorUID)` | min(`identity.cacheTTL`, default 60 s; token `exp`) | Single-flight on misses. Failures are never cached, so a session created a moment ago resolves on its first call. Label edits on the caller's Agent take effect within the TTL |
-| Session lookup | `(agent ns/name, session_id)` | 10 s, positive results only | So a burst of sends to one session costs one scan. The A2A forwarder invalidates an entry when the controller reports the session gone |
+| Session lookup | `(agent ns/name, session_id)` | 10 s, positive results only | So a burst of sends to one session costs one scan |
 | JWKS | issuer | fixed 1 min refresh (upstream) | Rotation: Substrate publishes new keys at least a minute ahead |
 | Owner JWT | file | re-read on change | trusted-proxy only |
 
@@ -281,10 +283,8 @@ Owner credentials (`contract: identity/owner-*`):
 - the computed `PrincipalID()` equals kagent's `auth.PrincipalID("trusted-proxy:"+iss, user)` for the token's claims (golden value);
 - a mode mismatch at startup → not ready, with the log line.
 
-`e2e` phase 0 acceptance:
+`e2e` phase 0 (foundations and spikes) acceptance:
 
 - a demo agent calls `collab_whoami` and gets its own session ID, Agent name and UID;
 - a second `RemoteMCPServer` pointing at the proxy with only `aud: [kagent-collab]` → `unauthenticated` (the controller rejects it);
-- a deleted session's next call is rejected within the cache TTL;
-- an Agent deleted and recreated under the same name: the old session is rejected;
 - trusted-proxy spike: a session the proxy creates shows in the kagent UI sidebar for the UI user.

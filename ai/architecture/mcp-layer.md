@@ -2,6 +2,8 @@
 
 Package: `internal/mcp`. It's the only way agents reach the collab primitives: an MCP server at `POST /mcp` on Service `kagent-collab.kagent:8090`.
 
+Names follow [../glossary.md](../glossary.md).
+
 The MCP layer owns tool schemas, argument parsing, name resolution, result shaping and error mapping. It makes **no** access decisions itself. Each tool authenticates through [identity](identity.md), asks [policy](policy.md) through the owning component, and dispatches to that component.
 
 ## Responsibilities
@@ -59,24 +61,26 @@ Why stateless: the harness may start a new MCP client after each cold boot, the 
 | `too_large` | 413 | no | Message, payload or value over 64 KiB. KV store at 10,000 keys. `details.limit` = `message` \| `payload` \| `value` \| `keys` |
 | `quota_exceeded` | 429 | no | Loop guard. `details.limit` = `max_depth` \| `max_fanout_per_root` |
 | `internal` | 500 | yes | Proxy bug |
-| `unavailable` | 503 | yes (unless `retryable: false` says otherwise) | Controller, Kubernetes API, IdP or RustFS unreachable or timing out. Owner credential rejected (`retryable: false`). Call deadline hit |
+| `unavailable` | 503 | yes (unless `retryable: false` says otherwise) | Controller, Kubernetes API, IdP or RustFS unreachable or timing out. `CreateSession` not done within `a2a.createTimeout`. Owner credential rejected (`retryable: false`). Call deadline hit |
 
 `retryable` is per instance; the table gives the usual value. The `message` is plain English for the model. It never contains tokens or other sessions' data. Busy target sessions are **not** an error: the message is queued ([a2a.md](a2a.md)).
 
 ## Tools
 
-Tools appear in `tools/list` as their phase lands. Config `mcp.tools` lists the enabled groups (`core`, `a2a`, `kv`, `channel`, `object`, `demo`). A call to a disabled tool is a JSON-RPC "unknown tool" error.
+Tools appear in `tools/list` as their phase lands. Config `mcp.tools` lists the enabled groups (`core`, `a2a`, `kv`, `channel`, `object`). A call to a disabled tool is a JSON-RPC "unknown tool" error.
 
 | Tool | Phase | Group | Owning component | Policy request |
 | --- | --- | --- | --- | --- |
 | `collab_whoami` | 0 | core | identity + policy | none (reports modes) |
 | `collab_list` | 0 (kinds appear by phase) | core | reconciler cache + policy `Verbs()` | per object |
-| `a2a_send` | 1 | a2a | [a2a.md](a2a.md) | `create-session`, or `send` on `caller-sessions` / `other-sessions` on the Agent |
-| `demo_post_review` | 1 | demo | live view ([observability.md](observability.md)) | none (demo-only) |
+| `a2a_send` | 1 | a2a | [a2a.md](a2a.md) | `send` on the target Agent |
 | `kv_get`, `kv_list` | 2 | kv | [kv-store.md](kv-store.md) | `read` on the KVStore |
 | `kv_put`, `kv_delete` | 2 | kv | [kv-store.md](kv-store.md) | `write` on the KVStore |
 | `channel_publish` | 3 | channel | [channels.md](channels.md) | `publish` on the Channel |
 | `object_fetch` | 5 | object | [object-store.md](object-store.md) | `read` on the ObjectStore |
+| `object_upload` | 5 | object | [object-store.md](object-store.md) | `write` on the ObjectStore |
+
+Phase numbers: 0 foundations, 1 A2A, 2 KV, 3 channels, 5 objects. There is no demo-only tool: the PR review reaches the visualizer as `pr-reviewer`'s automatic reply ([a2a.md](a2a.md#how-replies-work)).
 
 The component files are authoritative for behaviour. The schemas below are the wire contract and must match them.
 
@@ -113,14 +117,14 @@ The component files are authoritative for behaviour. The schemas below are the w
 ```
 
 - Lists objects in all namespaces where the caller holds at least one verb (`Engine.Verbs`). In `open` mode that's every object, with every verb.
-- Agent `description` is `spec.template.inline.description` (empty for `template.ref` Agents). `send` is listed when a `caller-sessions` grant exists; it applies only to caller sessions. The caller's own Agent is omitted.
+- Agent `description` is `spec.template.inline.description` (empty for `template.ref` Agents). `send` is listed when the Agent's annotation accepts the caller; it covers new and existing sessions. The caller's own Agent is omitted.
 - Channels: only the Channel(s) where the caller Agent is `spec.writer` are listed, in both modes. Listeners never see channels.
 - ObjectStore `objects` come from `objects.Store.List` (a RustFS `ListObjectsV2`), only with `read`. On a RustFS error, `objects` is omitted and `objects_error: "unavailable"` is added. The rest of the list still returns.
 - Errors: `invalid_argument` (bad kind), `unauthenticated`.
 
 ### a2a_send
 
-"Send a message to another agent; the reply arrives later as a new message." Authoritative contract: [a2a.md](a2a.md#a2a_send-mcp-tool).
+"Send a message to another agent. Its answer arrives later as a new message whose envelope says `in_reply_to=<message_id>`." Authoritative contract: [a2a.md](a2a.md#a2a_send-mcp-tool).
 
 | Param | Type | Rules |
 | --- | --- | --- |
@@ -128,7 +132,7 @@ The component files are authoritative for behaviour. The schemas below are the w
 | `session_id` | string | optional; canonical UUID; continues that session |
 | `message` | string | required; non-empty; ≤ 64 KiB UTF-8 |
 
-Result: `{message_id, session_id?, created, queued, queue_position?}`. `session_id` is omitted only when `CreateSession` was still running after 20 s (`a2a.createInCallWait`). The caller then learns it from the auto-reply envelope.
+Result: `{message_id, session_id, created, queued, queue_position?}`. Without `session_id`, the call waits for `CreateSession` (up to `a2a.createTimeout`, 20 s) and returns `unavailable` on timeout. `message_id` is what the automatic reply names in `in_reply_to`.
 
 Errors: `invalid_argument`, `too_large`, `not_found`, `permission_denied`, `quota_exceeded`, `failed_precondition`, `unavailable`, `internal`.
 
@@ -144,9 +148,9 @@ Dispatch: `a2a.Forwarder.Send(ctx, principal, SendRequest)`.
 
 There's no channel parameter: the caller session is the writer session of exactly one channel instance.
 
-Result: `{channel: "ns/name", instance_id, delivered_to, queued}`.
+Result: `{message_id, channel: "ns/name", instance_id, delivered_to, queued}`. Each listener's automatic reply carries `in_reply_to=<message_id>`.
 
-Errors: `invalid_argument`, `too_large`, `failed_precondition` (not a writer session of a live instance), `permission_denied` (enforce: caller Agent isn't `spec.writer`), `not_found` (Channel deleted), `unavailable`, `internal`.
+Errors: `invalid_argument`, `too_large`, `failed_precondition` (not a writer session of a live instance), `permission_denied` (enforce: caller Agent isn't `spec.writer`), `quota_exceeded`, `unavailable`, `internal`.
 
 Dispatch: `channels.Publisher.Publish(ctx, principal, payload)`.
 
@@ -182,21 +186,20 @@ Errors: `invalid_argument`, `not_found` (store or object), `permission_denied` (
 
 Dispatch: `objects.Service.Fetch(ctx, principal, storeRef, object)`. The fetch is recorded, so the proxy knows which objects each session has loaded.
 
-### demo_post_review
+### object_upload
 
-Demo-only, phase 1. "Post your finished PR review so it shows in the demo's review box."
+"Get a short-lived upload URL and a ready-to-run command that packs your upload directory and uploads it as an object." Authoritative contract: [object-store.md](object-store.md#object_upload).
 
 | Param | Type | Rules |
 | --- | --- | --- |
-| `repo` | string | required; `A` or `B` |
-| `pr` | string | required; 1..32 chars, as given in the request |
-| `summary` | string | required; ≤ 8 KiB |
+| `store` | string | required; `ns/name` or `name` |
+| `object` | string | required; object name, same rules as seeded names |
 
-Result: `{posted: true, at}`.
+Result: `{url, expires_at, source_dir, max_bytes, command}`. `url` is a single-use claim URL on the proxy, valid for about 5 minutes (the upload claim check, pending kc-5yj.12.26). `source_dir` is the upload directory `/data/workspace/upload/<store>/<object>/`, which the session fills before it runs `command`. `command` is one busybox shell line that packs `source_dir` and posts it with `wget -q --post-file=<file> -O- <url>`; the proxy streams it into RustFS.
 
-Effect: emits log event `collab.review`, with `summary` in the body and attributes `collab.demo.repo`, `collab.demo.pr` and `collab.session_id`. The live view shows it in the review message box ([ui.md](ui.md)). No policy check, no storage.
+Errors: `invalid_argument`, `not_found` (store), `permission_denied` (enforce, phase 6 (enforcement for object stores); no URL is minted), `unavailable` (RustFS), `internal`.
 
-Errors: `invalid_argument`, `unauthenticated`.
+Dispatch: `objects.Service.Upload(ctx, principal, storeRef, object)`. The claim is recorded, so the proxy knows which objects each session has uploaded.
 
 ## Request path for one tool call
 
@@ -251,7 +254,7 @@ It's a child of the incoming `traceparent`, if the harness sends one. Arguments 
 - `policy.Engine` (`Verbs` for `collab_list`)
 - `reconciler.Cache`
 - `a2a.Forwarder`, `channels.Publisher`, `kv.Service`, `objects.Service`
-- `liveview.Sink` (for `demo_post_review`)
+- `liveview.Sink` (indirectly, through the components)
 - `telemetry.Tracer`
 
 ## Integration tests
@@ -286,6 +289,7 @@ Specific:
 - `collab_whoami` returns the principal from fakecontroller, `short_id` = first 8 hex chars, the modes from config, and `writer_of` only for a fake writer session;
 - `collab_list`: open mode lists everything with all verbs; enforce lists only objects with grants; a listener sees no Channels; RustFS down → `objects_error` and the rest still returned; `kind: Foo` → `invalid_argument`;
 - `kv_put` ignores any `updated_by` in arguments (extra field → `invalid_argument`) and records the principal;
-- `demo_post_review` emits exactly one `collab.review` log record with the right attributes; `repo: C` → `invalid_argument`.
+- `a2a_send` and `channel_publish` results carry `message_id`; `a2a_send` always returns `session_id`;
+- `object_upload` returns `source_dir` under `/data/workspace/upload/` and a `command` that names it.
 
-`e2e` (phase 0): a demo agent with the proxy's RemoteMCPServer calls `collab_whoami` through the real egress and reports its own Agent name. Asserted from the proxy's span, not from the model's text.
+`e2e` (phase 0, foundations): a demo agent with the proxy's RemoteMCPServer calls `collab_whoami` through the real egress and reports its own Agent name. Asserted from the proxy's span, not from the model's text.

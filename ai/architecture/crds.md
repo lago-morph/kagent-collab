@@ -1,15 +1,15 @@
 # CRDs and reconciler
 
-Packages: `api/v1alpha1` (Go types, generated CRDs) and `internal/reconciler` (informers, status, deletion sweep).
+Packages: `api/v1alpha1` (Go types, generated CRDs) and `internal/reconciler` (informers, status). Names follow the [glossary](../glossary.md).
 
 The prototype adds three namespaced CRDs in `collab.kagent.dev/v1alpha1`, plus one annotation on kagent's own `Agent` (`api.kagent.dev/v1alpha3`). All of them are **static**: people apply them with `kubectl` or GitOps. Agents can't create, change or delete them, and no tool exists for it.
 
 | Kind | Plural / short name | Phase | Holds | Access |
 | --- | --- | --- | --- | --- |
-| `Channel` | `channels` / `chan` | 3 | A static definition; **instances** live only in the proxy | `spec.writer`, `spec.listeners` |
-| `KVStore` | `kvstores` / `kvs` | 2 | Key-value data, in proxy memory | `spec.access` (`read`, `write`) |
-| `ObjectStore` | `objectstores` / `ostore` | 5 | Objects in RustFS, seeded by `make demo-seed` | `spec.access` (`read`, `write`) |
-| Annotation `collab.kagent.dev/access` on `Agent` | — | 4 | A2A grants | `create-session`; `send` on `caller-sessions` |
+| `Channel` | `channels` / `chan` | 3 (channels) | A static definition; **instances** live only in the proxy | `spec.writer`, `spec.listeners` |
+| `KVStore` | `kvstores` / `kvs` | 2 (KV) | Key-value data, in proxy memory | `spec.access` (`read`, `write`) |
+| `ObjectStore` | `objectstores` / `ostore` | 5 (objects) | Objects in RustFS, seeded by `make demo-seed` or uploaded with `object_upload` | `spec.access` (`read`, `write`) |
+| Annotation `collab.kagent.dev/access` on `Agent` | — | 1 (A2A); enforced from 4 (enforcement for A2A, KV and channels) | Which Agents this Agent accepts A2A messages from | `send` (new and existing sessions) |
 
 Rule: anything that would naturally be a field on an existing kagent CRD goes in an annotation on it. A new CRD is never created just because kagent's CRDs can't take new fields, so there's no AgentAccessPolicy.
 
@@ -231,24 +231,44 @@ spec:
   - verbs: [read]
     subjects:
     - {kind: Agent, name: pr-reviewer}
+---
+apiVersion: collab.kagent.dev/v1alpha1
+kind: ObjectStore
+metadata: {name: incident-reports, namespace: kagent}
+spec:
+  description: Incident reports written by specialists. Object name <incident_id>-<specialty>; each object is a tar.gz with report.md.
+  access:
+  - verbs: [write]
+    subjects:
+    - {kind: Agent, selector: {matchLabels: {collab.kagent.dev/role: specialist}}}
+  - verbs: [read]
+    subjects:
+    - {kind: Agent, selector: {matchLabels: {collab.kagent.dev/role: responder}}}
 ```
 
 The authoritative scenario objects are in [agents-and-harness.md](agents-and-harness.md).
 
 ## The Agent annotation
 
-Key `collab.kagent.dev/access`. The value is a YAML (or JSON) list of rules with the same `Subject` type, plus an optional `resources` field:
+Key `collab.kagent.dev/access`. It lists which Agents this Agent accepts A2A messages from. The value is a YAML (or JSON) list of rules with the same `Subject` type and one verb, `send`, which covers both opening a new session and sending to an existing one:
 
 ```go
 // internal/policy: decoded from the annotation, validated in code (see policy.md).
 type AgentAccessRule struct {
-	Verbs     []string  `json:"verbs"`               // create-session | send
-	Resources []string  `json:"resources,omitempty"` // caller-sessions (with send only)
-	Subjects  []v1alpha1.Subject `json:"subjects"`
+	Verbs    []string           `json:"verbs"`    // exactly [send]
+	Subjects []v1alpha1.Subject `json:"subjects"`
 }
 ```
 
-Limits and checks are the same as the CRD markers would give: 1..32 rules, 1..16 subjects, `create-session` without resources, `send` only with `[caller-sessions]`. An invalid annotation grants nothing, produces a Warning Event `InvalidAccessAnnotation` on the Agent, and shows in the live view ([policy.md](policy.md#invalid-annotations)). The proxy never writes to the Agent. kagent's own `UpdateAgent` ignores annotation changes (`go/core/internal/grpcserver/agent.go`), so the annotation is managed with `kubectl` or GitOps only.
+```yaml
+collab.kagent.dev/access: |
+  - verbs: [send]
+    subjects:
+    - kind: Agent
+      selector: {matchLabels: {collab.kagent.dev/role: specialist}}
+```
+
+Limits and checks are the same as the CRD markers would give: 1..32 rules, 1..16 subjects, `verbs: [send]` and no other field. An invalid annotation grants nothing, produces a Warning Event `InvalidAccessAnnotation` on the Agent, and shows in the live view ([policy.md](policy.md#invalid-annotations)). The proxy never writes to the Agent. kagent's own `UpdateAgent` ignores annotation changes (`go/core/internal/grpcserver/agent.go`), so the annotation is managed with `kubectl` or GitOps only.
 
 ## Status and Ready
 
@@ -257,8 +277,8 @@ Status is written with server-side apply, field manager `kagent-collab`, only wh
 | Kind | `Ready` | `ResolvedRefs` |
 | --- | --- | --- |
 | KVStore | True / `StorageReady` once the reconciler has seen it (in-memory storage is always usable) | — |
-| ObjectStore | True / `StorageReady` when RustFS answers a `HeadBucket` for the collab bucket (name in [object-store.md](object-store.md)). False / `StorageError` with the error text otherwise; retried every 30 s | — |
-| Channel | True / `StorageReady` once seen (instances need no storage). False / `WriterConflict` when another Channel names the same writer Agent: set on every Channel sharing that writer, and such Channels set up no instances until fixed (pending kc-5yj.12.23) | True / `Resolved`; False / `AgentNotFound`, with the message listing missing writer or listener Agents. Doesn't affect `Ready`, as in kagent's `agent_types.go` |
+| ObjectStore | True / `StorageReady` when RustFS answers a `HeadBucket` for the collab bucket (name in [object-store.md](object-store.md)). False / `StorageError` with the error text otherwise; probed again every 30 s | — |
+| Channel | True / `StorageReady` once seen (instances need no storage). False / `WriterConflict` when another Channel names the same writer Agent: set on every Channel sharing that writer, and such Channels set up no instances until fixed | True / `Resolved`; False / `AgentNotFound`, with the message listing missing writer or listener Agents. Doesn't affect `Ready`, as in kagent's `agent_types.go` |
 
 `Unknown` / `Pending` is not written by the proxy. It's what a fresh object shows before the proxy first sees it, because there are no conditions yet. Each condition carries `observedGeneration`.
 
@@ -282,21 +302,19 @@ Event handling:
 | Agent created or deleted | Recompute `ResolvedRefs` for Channels that name it. |
 | Channel created, changed or deleted | Recompute `WriterConflict` for all Channels in the namespace. |
 | Agent annotation changed | Re-parse it. If invalid, emit the Warning Event once for that resourceVersion. |
-| Object deleted | Calls naming it return `not_found` from that moment. Data is dropped (below). |
-| Deleted and recreated under the same name | New UID, so KV starts empty and old channel instances aren't reused. ObjectStore data is keyed by name, so the seeded objects are still there. |
-| Proxy restart | Everything in memory is gone: KV contents, channel instances, queues, provenance. Objects in RustFS stay. Nothing needs to survive a restart. |
+| Object deleted | Calls naming it return `not_found` from that moment. Its in-memory data is dropped (below). |
 
-### Data keying and the deletion sweep
+Deleting collab objects or restarting the proxy during a demo is not supported: in-memory state (KV contents, channel instances, queues, provenance) is simply gone, and the demo is started again with `make demo-reset`. There is no recovery logic.
+
+### Data keying
 
 | Data | Key | On delete |
 | --- | --- | --- |
 | KV contents | KVStore `metadata.uid` | `kv.Store.Drop(uid)` |
 | Channel instances | Channel `metadata.uid` | `channels.Registry.Drop(uid)`. Instances are forgotten; later publishes from their writer sessions get `failed_precondition`. Sessions themselves are left to kagent's normal expiry |
-| Objects | RustFS key `objectstores/<ns>/<name>/<object>.tar.gz` in the collab bucket (by name, because `make demo-seed` writes them before the CRD may exist; see [object-store.md](object-store.md)) | Nothing. `objects.Store.Drop` is a no-op, and `make demo-reset` cleans the bucket |
+| Objects (seeded and uploaded) | RustFS key `objectstores/<ns>/<name>/<object>.tar.gz` in the collab bucket (by name, because `make demo-seed` writes them before the CRD may exist; see [object-store.md](object-store.md)) | Nothing. `objects.Store.Drop` is a no-op, and `make demo-reset` cleans the bucket |
 
-No finalizers. Delete handling runs from the informer's delete event (including `DeletedFinalStateUnknown` tombstones).
-
-A **sweep** catches anything missed. It runs every 5 minutes, and only after the informer caches have synced. It lists the UIDs that KV and channels hold, and drops every UID that isn't in the cache. Because all swept data is in memory and nothing survives a restart, there's no grace period or tombstone table. Losing a KV store to a mistaken delete is acceptable in this demo.
+No finalizers and no periodic sweep. Delete handling runs from the informer's delete event.
 
 ### State machine: one store or channel object
 
@@ -306,12 +324,12 @@ States: UNSEEN, READY, STORAGE_ERROR (ObjectStore only), GONE
 UNSEEN --add event--> READY (KVStore, Channel), or probe RustFS (ObjectStore)
     probe ok --> READY;  probe fails --> STORAGE_ERROR
 STORAGE_ERROR --probe ok (every 30 s)--> READY
-READY --probe fails (ObjectStore, on fetch error or 30 s probe)--> STORAGE_ERROR
+READY --30 s probe fails (ObjectStore)--> STORAGE_ERROR
 READY | STORAGE_ERROR --update event--> same state; next operation uses new spec
 READY | STORAGE_ERROR --delete event--> GONE: Drop(uid); tool calls return not_found
-GONE --(same name re-applied)--> new object, new UID, UNSEEN
-Status write fails --> logged; retried with backoff on the next resync (10 min) or change
 ```
+
+A failed status write is logged; the next change writes status again.
 
 ## RBAC for the proxy
 
@@ -338,6 +356,7 @@ Schema and CEL (`unit: crds/cel-*`):
 
 - a Subject with both `name` and `selector`, or neither → rejected; `selector` with `namespace` → rejected;
 - `verbs: ["*"]`, `verbs: [publish]` on a KVStore → rejected; `resources` on a store rule → rejected (unknown field, pruned or strict);
+- an Agent annotation with a verb other than `send`, or with a `resources` field → invalid (whole annotation ignored, see [policy.md](policy.md));
 - empty `description`; description over 1024 → rejected;
 - Channel with no listeners, 17 listeners, duplicate listener names, or the writer as a listener → rejected;
 - name patterns: uppercase or `_` → rejected.
@@ -349,9 +368,7 @@ Reconciler (`contract: crds/*`):
 - Channel naming a missing listener → `ResolvedRefs=False/AgentNotFound` and `Ready=True`; create the Agent → `ResolvedRefs=True`;
 - two Channels with the same writer → both `Ready=False/WriterConflict`; delete one → the other returns to `Ready=True`;
 - no status write when nothing changed (count patch calls);
-- delete a KVStore → `Drop(uid)` called once; a recreate under the same name gets a new UID and empty data;
-- sweep: inject a UID into the fake KV that no object has → dropped on the next sweep; a sweep before cache sync drops nothing;
-- delete a Channel → `channels.Registry.Drop(uid)`; a following `channel_publish` from its writer session → `failed_precondition`;
+- delete a KVStore → `Drop(uid)` called once, and its tools return `not_found`;
 - an Agent annotation change is visible to `GetAgentMeta` within 2 s; an invalid annotation → exactly one Warning Event per resourceVersion;
 - the proxy has no RBAC for Secrets or for Agent update (checked with `kubectl auth can-i` against the ClusterRole).
 

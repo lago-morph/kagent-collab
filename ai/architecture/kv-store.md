@@ -1,6 +1,6 @@
 # KV store
 
-The shared key-value store behind the `KVStore` CRD. Phase 2 adds it with open policy; phase 4 enforces `spec.access`.
+The shared key-value store behind the `KVStore` CRD. Phase 2 (KV) adds it with open policy; phase 4 (enforcement for A2A, KV and channels) enforces `spec.access`. Names follow the [glossary](../glossary.md).
 
 Related files: `crds.md` (the `KVStore` type and reconciler), `policy.md` (rule matching), `mcp-layer.md` (tool registration and the shared error object), `observability.md` and `ui.md` (the change feed consumers).
 
@@ -133,7 +133,7 @@ received
 
 Delete and clear follow the same shape. The change event is emitted after the lock is released, in revision order (one emitter goroutine per store, fed from inside the lock).
 
-## Seed entries (pending kc-5yj.12.18)
+## Seed entries
 
 The PR scenario needs plausible tips already in `pr-tips`. Because the store is in memory, they are re-applied by the proxy itself, not written through a separate API:
 
@@ -144,7 +144,7 @@ The PR scenario needs plausible tips already in `pr-tips`. Because the store is 
 
 ## Demo stores
 
-| Store | Access (phase 4) | Keys |
+| Store | Access (enforced from phase 4) | Keys |
 | --- | --- | --- |
 | `kagent/pr-tips` | `pr-reviewer`: read, write | `seed/tips/<topic>` (seeded); `<sid8>/tips/<topic>` and `<sid8>/status` per session, where `<sid8>` is the first 8 hex characters of the session UUID |
 | `kagent/incident-registry` | `platform-incident-responder`, `edge-incident-responder`: read, write. Specialists: none. | `incident/<incident_id>` |
@@ -167,8 +167,8 @@ Used by the "Clear KV store" button (`ui-spec.md`, scenario C) and by `make demo
 The visualizer shows KV contents live. Telemetry never carries values (they can be large and are demo content), so the feed has two halves:
 
 1. **Change event.** Every successful mutation emits a span event and a structured log line named `collab.kv.change` on the current tool-call span, with attributes:
-   `collab.store` (`ns/name`), `collab.key` (empty for clear), `collab.op` (`put` · `delete` · `clear`), `collab.version`, `collab.revision`, `collab.value_bytes`, `collab.session_id`, `collab.agent`, `trace_id` (the tool-call span's trace, for deep links). The proxy's live-view aggregator sees it in-process, refetches the snapshot below and pushes it to browsers over `GET /v1/ui/events` (`observability.md`, `ui.md`).
-2. **Snapshot.** `GET /v1/kv/{namespace}/{name}` returns `{store, revision, entries: [{key, value, version, updated_by: {agent, session_id}, updated_at, trace_id}]}`, sorted by key. `trace_id` is the trace of the last write (empty for seed and admin writes). The UI refetches a store's snapshot whenever it sees a `collab.kv.change` for that store with a higher revision than it holds, and on page load. If the event path lags, the UI may poll every 2 s instead; revisions make either approach safe. `GET /v1/kv` lists `[{store, revision, keys}]` for all stores.
+   `collab.store` (`ns/name`), `collab.key` (empty for clear), `collab.op` (`put` · `delete` · `clear`), `collab.version`, `collab.revision`, `collab.value_bytes`, `collab.session_id`, `collab.agent`, `trace_id` (the tool-call span's trace, for deep links). The KV component also hands the change to the live view directly (`liveview.Sink`, in-process), which refetches the snapshot below and pushes it to browsers over `GET /ui/api/events` (`observability.md`, `ui.md`). The live view never learns about KV changes from telemetry.
+2. **Snapshot.** `GET /v1/kv/{namespace}/{name}` returns `{store, revision, entries: [{key, value, version, updated_by: {agent, session_id}, updated_at, trace_id}]}`, sorted by key. `trace_id` is the trace of the last write (empty for seed and admin writes). The live view refetches a store's snapshot whenever it gets a change for that store with a higher revision than it holds, and the UI loads it with the page snapshot. `GET /v1/kv` lists `[{store, revision, keys}]` for all stores.
 
 Browser aliases (same handlers, because the EC2 ALB only routes `/ui/*` to the proxy; the `/v1` paths stay canonical): `GET /ui/api/kv/{namespace}/{name}` and `POST /ui/api/kv/{namespace}/{name}/clear`.
 
@@ -193,8 +193,6 @@ Errors and edges:
 - Key 10,001 → `too_large` (`limit=keys`); overwriting an existing key at the limit still works.
 - Unknown store, store not `Ready`, bare name resolved in the caller's namespace.
 - `enforce` mode: read-only subject can get and list but put and delete return `permission_denied`; a subject with no rule gets `permission_denied` for a missing key too (no existence leak).
-- Store deleted and recreated under the same name: new UID, starts empty (seeds re-applied).
-- Proxy restart (new store instance): all data gone, seeds back.
 
 Admin and feed:
 - Clear empties the store, bumps revision once, re-applies seeds, returns the count; unknown store → 404.
@@ -202,4 +200,4 @@ Admin and feed:
 - Each put, delete and clear emits exactly one `collab.kv.change` with the right attributes and no value; events for one store arrive in revision order.
 - Snapshot after a sequence of writes matches the expected entries and revision.
 
-End-to-end (phase 2 and 3 acceptance, real Haiku): assert key presence and shape under `<sid8>/` after a PR review; after scenario C step 1 an `incident/<id>` key with `status: active`; after step 2 that key's `dependents` has one entry; after the clear, the store is empty; after step 4, a new incident owned by the edge responder. Assert values structurally, never wording.
+End-to-end (phase 2 (KV) and phase 3 (channels) acceptance, real Haiku): assert key presence and shape under `<sid8>/` after a PR review; after scenario C step 1 an `incident/<id>` key with `status: active`; after step 2 that key's `dependents` has one entry; after the clear, the store is empty; after step 4, a new incident owned by the edge responder. Assert values structurally, never wording. Phase 4 (enforcement) adds: a specialist's `kv_put` on `incident-registry` is `permission_denied` and writes nothing.

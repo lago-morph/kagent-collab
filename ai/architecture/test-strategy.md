@@ -1,8 +1,8 @@
 # Test strategy
 
-Owner: bead kc-5yj.12.7. This file defines the test tiers, the shared fakes and containers, how the per-phase e2e tests stay robust on a real model, Playwright, and how everything runs on the laptop. Each component file lists its own contract tests. This file says how they are built and run.
+Owner: bead kc-5yj.12.7. This file defines the test tiers, the shared fakes and containers, how the per-phase e2e tests stay robust on a real model, Playwright, and how everything runs on the laptop. Each component file lists its own contract tests. This file says how they are built and run. Names follow the [glossary](../glossary.md).
 
-**Out of scope** (owner-decisions §Testing): chaos tests, soaks, a stub LLM, tenant setup, and any tier beyond the five below.
+**Out of scope** (owner-decisions §Testing): chaos tests, soaks, a stub LLM, tenant setup, and any tier beyond the five below. This is a controlled demo, so there are no tests for recovery after crashes, restarts or deleted sessions: if those happen, the demo breaks.
 
 ## Tiers
 
@@ -26,7 +26,7 @@ Go `unit` tests live next to the code, as table-driven tests, with a fake clock 
 - the actor-JWT verifier port, against kagent's own test vectors where they exist (`go/core/internal/substrate/actor_jwt_test.go`) ([identity.md](identity.md));
 - queue ordering, retry timer and loop-guard counters ([a2a.md](a2a.md));
 - envelope rendering, channel payload schema validation, KV key validation and revisions, presign request building;
-- live-view reducers: span or log in, view-model delta out;
+- live-view reducers: proxy live event in, view-model delta out;
 - the SSE ring.
 
 UI `unit` tests (Vitest) cover the store reducer, selectors, graph layout and SSE id handling ([ui.md](ui.md) §Tests).
@@ -39,11 +39,11 @@ They live in `internal/testkit/`. Every component's contract tests use these and
 
 | Fake | What it is | Behaviour it can script | Used by |
 | --- | --- | --- | --- |
-| `fakecontroller` | An in-process server on one h2c listener, like `kagent-controller:8083`. gRPC `SessionService` (`CreateSession`, `GetSession`, `ListSessions{all_creators, agent}`) and `AgentIdentityService/ResolveAgentIdentity`, plus the A2A JSON-RPC HTTP endpoint `/agents/{ns}/{name}` (`SendMessage`, `GetTask`). | Busy rejection N times, then accept. Task transitions with delays (working, then completed, failed or input-required). `Unavailable`. Slow responses. Owner-auth checks in both `trusted-proxy` and `insecure` modes. It records every request with its headers (`authorization`, `x-user-id`, `traceparent`) and the time. | identity, mcp-layer, a2a, channels, admin/demo actions, observability |
+| `fakecontroller` | An in-process server on one h2c listener, like `kagent-controller:8083`. gRPC `SessionService` (`CreateSession`, `GetSession`, `ListSessions{all_creators, agent}`) and `AgentIdentityService/ResolveAgentIdentity`, plus the A2A JSON-RPC HTTP endpoint `/agents/{ns}/{name}` (`SendMessage`, `GetTask`). | Busy rejection N times, then accept. Scripted task states with delays for `GetTask` (submitted, working, then completed, failed or input-required) and the final output the watcher extracts. Non-busy refusals (for example `InvalidRequest`). `Unavailable`. Slow responses, including a `CreateSession` slower than `a2a.createTimeout`. Owner-auth checks in both `trusted-proxy` and `insecure` modes. Its A2A endpoint answers `-32009 VERSION_NOT_SUPPORTED` unless the request carries `A2A-Version: 1.0`, as the real controller does; busy is `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once; a completed task returns its final `ROLE_AGENT` message in `status.message`. It records every request with its headers (`authorization`, `x-user-id`, `traceparent`, `a2a-version`) and the time. | identity, mcp-layer, a2a, channels, admin/demo actions, observability |
 | `fakejwks` | A test issuer: OIDC discovery and JWKS over `httptest`, with a test-signed key, and a minting helper for actor JWTs with chosen `sub`, `aud`, `exp`, `nbf` and `kid`. | Key rotation, unknown `kid`, wrong `aud`, expired token, `alg` tricks, oversized tokens. | identity, mcp-layer, admin (actor-JWT rejection on `/ui/api`) |
 | `envtest` | `sigs.k8s.io/controller-runtime/pkg/envtest` with our CRDs plus kagent's `Agent`, `ModelConfig` and `RemoteMCPServer` CRDs, copied from kagent v1.0.1 `helm/kagent-crds`. | Create, update and delete of Agents with annotations, Channels, KVStores and ObjectStores. Invalid specs. Label changes for selectors. | crds/reconciler, policy informers, agents-and-harness (manifests apply cleanly) |
-| RustFS testcontainer | `testcontainers-go` running `rustfs/rustfs:1.0.3`, the same image and digest as Substrate's chart (`substrate/charts/substrate/values.yaml`), with default credentials, bucket `kagent-collab` created by the test. | Presign, GET within and after expiry, a missing object, a wrong bucket, the container being down. | object-store |
-| otelcol testcontainer | `otel/opentelemetry-collector-contrib` at the same version as deployment, loaded with our collector config, and a fake OTLP sink. | Config validation, filelog parsing of recorded CRI lines, tap-down behaviour. | observability |
+| RustFS testcontainer | `testcontainers-go` running `rustfs/rustfs:1.0.3`, the same image and digest as Substrate's chart (`substrate/charts/substrate/values.yaml`), with default credentials, bucket `kagent-collab` created by the test. | Presigned GET within and after expiry and with a tampered signature, a missing object, a wrong bucket; the proxy streaming an upload body into the bucket (PutObject), an over-size body, and a claim token reused or expired. | object-store |
+| otelcol testcontainer | `otel/opentelemetry-collector-contrib` at the same version as deployment, loaded with our collector config, and a fake OTLP sink. | Config validation, filelog parsing of recorded CRI lines. | observability |
 | `spanrecorder` | `go.opentelemetry.io/otel/sdk/trace/tracetest` plus an in-memory log exporter. | Assert span names, parents, links, events and attributes, and log `event.name`s. | every component that emits telemetry |
 | MCP client | The go-sdk MCP client over HTTP against the real `internal/mcp` handler. | Tool calls with chosen bearer tokens. | mcp-layer, kv, objects, channels, a2a |
 
@@ -60,7 +60,7 @@ Rules:
 
 ### Setup
 
-- The cluster is the laptop kind cluster from [deployment-spec.md](../deployment-spec.md): `make create-kind-cluster`, `kagent install`, agentgateway, otel-lgtm with collab-collector, the RustFS bucket and the proxy, followed by `make demo-seed`.
+- The cluster is the laptop kind cluster `kagent-collab-demo` from [deployment-spec.md](../deployment-spec.md): `kind create cluster --name kagent-collab-demo --image "$(ai-sandbox-kind-image)" --config deploy/kind/kind-config.yaml` (kind 0.33.0, Kubernetes 1.37.0), `kagent install`, agentgateway, otel-lgtm with collab-collector, the RustFS bucket and the proxy, followed by `make demo-seed`.
 - The tests run from the host against port-forwards: proxy `:8090`, controller `:8083`, Grafana/Tempo/Loki through the otel-lgtm Service.
 - The API key comes from `.secrets/Claude-API-key`. The test binary never prints it.
 - Every agent uses the Claude harness with Haiku at low reasoning, through the demo ModelConfig ([agents-and-harness.md](agents-and-harness.md)).
@@ -72,25 +72,26 @@ Rules:
 
 ### Making model-driven tests robust
 
-The model's wording is never asserted. Tests assert facts that the proxy or kagent records:
+The model's wording is never asserted. Tests assert facts that the proxy or kagent records. Assertions on UI and live data use the proxy's records (`/ui/api/snapshot` and the SSE stream). Message and review text comes only from the messages the proxy forwarded, never from traces or logs. Trace assertions are used only for trace continuity:
 
 | Assert | Read from |
 | --- | --- |
 | Sessions created: count, Agent, provenance, readable name | `/ui/api/snapshot` sessions; kagent `ListSessions` as owner |
-| Messages sent and delivered: kind, from, to, order | snapshot edges; `collab.message` events |
-| Turns ended and their task state | `collab.turn.ended`; `invoke_agent` spans |
-| Tool calls made (`a2a_send`, `channel_publish`, `kv_put`, `object_fetch`, `demo_post_review`) | `mcp.tool/*` spans for the session |
+| Messages sent and delivered: kind, from, to, order, text | snapshot edges and `GET /ui/api/messages/{id}` (the forwarder's own record of each message) |
+| Reviews | snapshot reviews: the `pr-reviewer` session's automatic reply to each PR request, received by the proxy as the external caller |
+| Automatic replies: kind, `in_reply_to`, target | snapshot edges with `kind: reply` |
+| Tool calls made (`a2a_send`, `channel_publish`, `kv_put`, `object_fetch`, `object_upload`) | the proxy's live events for the session (each `mcp.tool/*` call is also a span, for Grafana) |
 | KV values | `GET /v1/kv/{ns}/{name}`, parsed as the JSON schema the agent prompts fix |
 | Denials | `collab.policy.decision allowed=false` |
-| Objects issued | `/v1/objects/loaded` |
+| Objects fetched and uploaded | `GET /v1/objects` (`direction: fetch\|upload`, state `issued` or `uploaded`) |
 | One trace per button press | Tempo `GET /api/v2/traces/<id>` from the demo action's `traceId` |
 
 To make the model's part predictable:
 - Agent prompts ([agents-and-harness.md](agents-and-harness.md)) name the exact tool to call in each case and give JSON shapes for KV values and channel payloads, for example an incident record `{incident_id, type, status: "active"|"dependent", depends_on?}`. Tests assert those **fields**, never the free text.
 - **Thresholds, not exact counts, where the model decides.**
   - Exact counts are asserted only where the proxy decides: one session per repo, N listener sessions per channel instance, queue delivers every held message in order, none dropped.
-  - Where the model decides: "at least one `kv_put` under the session's prefix"; "every specialist whose prompt matches `incident_type` replied at least once"; "a specialist outside the type did not reply" is checked as at most zero `a2a_send` from that session.
-- **Order** is asserted only where the system guarantees it: per-session queue order, setup before the first writer delivery, the auto-reply after the turn end. Replies from different specialists may arrive in any order.
+  - Where the model decides: "at least one `kv_put` under the session's prefix"; "every specialist whose prompt matches `incident_type` sent a substantive reply"; a specialist outside the type still sends a reply (its "not processing this message" answer; the test asserts the reply exists, not its wording), and the responder takes no action on it (no KV write, no publish).
+- **Order** is asserted only where the system guarantees it: per-session queue order, setup before the first writer delivery, an automatic reply after the callee's turn ends. Replies from different specialists may arrive in any order.
 - **Timeouts are generous and explicit.** One turn ≤ 90 s, one scenario step ≤ 3 min, polled every 2 s.
 - **Isolation.** Each test starts with `POST /ui/api/demo/forget-sessions` for its scenario and clears the KV stores it uses (then re-seeds from fixtures if needed). It uses fresh alert IDs and PR numbers. Tests run **serially** (`-p 1 -parallel 1`), so busy sessions and spend are predictable.
 - **One retry for model variance.** A test whose model-driven assertion fails reruns once, from a clean state. It is marked `flaky-model` in the report. If it fails twice, it fails. Proxy-side assertions, such as queue order, setup order and denials in enforce mode, never retry.
@@ -104,8 +105,8 @@ To make the model's part predictable:
 ### Test agents
 
 Besides the demo agents, phase 0 and 1 use two minimal Claude-harness Agents:
-- `echo-a`: told to send its input to `echo-b` with `a2a_send`, then end its turn.
-- `echo-b`: told to reply with `a2a_send` to the session named in the envelope.
+- `echo-a`: told to send its input to `echo-b` with `a2a_send`, then end its turn. When a reply arrives, it answers in one line and makes no tool calls.
+- `echo-b`: told to answer with one line of text. Its turn output is the automatic reply; it never calls `a2a_send`.
 
 They are in `test/e2e/manifests/`. They make A2A and queue tests depend on the model as little as possible.
 
@@ -131,7 +132,7 @@ Chrome only: one project, `devices['Desktop Chrome']`, on Playwright's Chromium.
 
 **`ui-e2e`**, live cluster (`test/ui-e2e/`):
 - It drives the real demo buttons and asserts that the UI reflects outcomes, with the same thresholds as Go e2e. For example, `pr-new-pr-a` twice gives one `session-card-*` under `agent-group-pr-reviewer` and two `review-item-A-*`.
-- It also drives the **kagent UI** (`:8080`, through the same front as in deployment) to check that proxy-created sessions appear in its sidebar with their readable names. In phase 7 it checks the optional extension if it is built.
+- It also drives the **kagent UI** (`:8080`, through the same front as in deployment) to check that proxy-created sessions appear in its sidebar with their readable names. In phase 7 (polish) it checks the optional kagent UI extension if it is built.
 - Serial, with one retry, as in Go e2e. Traces and video are kept on failure.
 
 ## Running on the laptop
@@ -158,76 +159,88 @@ make acceptance PHASE=3        # e2e + ui-e2e for phases 0..3
 
 Each line is one e2e test (`e2e: P<n>/<case>`) unless it is marked `ui-e2e`. Phase n's suite includes all earlier phases. Details of each contract are in the component files.
 
-### Phase 0: spikes, skeleton, identity, observability, minimal `/ui`
+### Phase 0 (foundations and spikes): skeleton, identity, observability, minimal `/ui`
 
 - `P0/spikes-recorded`: every phase-0 spike in owner-decisions has a result file under `ai/spikes/`. This is checked by the test runner, not by a model.
 - `P0/proxy-ready`: the proxy is ready. The owner-mode probe passed in `trusted-proxy` mode, or in `insecure` mode if the spike fell back.
 - `P0/whoami`: `echo-a`, told to call `collab_whoami`, gets its own namespace, name and session ID. This comes from the `mcp.tool/collab_whoami` span attributes, not from the model's reply.
 - `P0/create-then-send`: the proxy creates a session, then sends to it. The session is visible to the owner in kagent `ListSessions`.
-- `P0/telemetry`: S-OBS-1, 2, 6 as tests:
+- `P0/telemetry`: the observability spikes S-OBS-1, 2 and 6 as tests:
   - spans from controller, runtime and proxy;
   - one trace for a demo action;
   - Loki has lines from `kagent`, `ate-system` and the proxy.
 - `ui-e2e: P0/system-view`: `/ui/system` shows health all ok, the Agent list and at least one recent trace with a working Grafana link.
 - `P0/fake-fidelity`: the fakecontroller's scripted calls succeed against the real controller.
 
-### Phase 1: A2A and the PR scenario without objects or KV
+### Phase 1 (A2A): the PR scenario without objects or KV
 
 - `P1/async-send`: `echo-a`'s `a2a_send` returns before `echo-b`'s turn starts. The send span ends before `echo-b`'s `invoke_agent` starts.
-- `P1/reply-delivery`: `echo-b`'s reply is delivered as a new message into `echo-a`'s session, and `echo-a` gets a second turn.
-- `P1/envelope`: every forwarded message's text starts with the proxy envelope naming the sender Agent and session. This is checked on `collab.message`, which is deterministic.
-- `P1/queue-order`: three sends to one busy session give three deliveries in send order, with ≥ 1 `a2a.attempt busy`, and none dropped.
+- `P1/automatic-reply`: when `echo-b`'s task ends, the task watcher delivers `echo-b`'s final output into `echo-a`'s session as `kind=reply` with `in_reply_to` = the `message_id` that `a2a_send` returned, and `echo-a` gets a second turn.
+- `P1/no-reply-to-reply`: `echo-a`'s turn that handles the reply earns nothing back: `echo-b` receives exactly one message.
+- `P1/fan-out-replies`: `echo-a` told to send to `echo-b` twice in two new sessions gets exactly two replies, each with the `in_reply_to` of its own send.
+- `P1/envelope`: every delivered message's text starts with the caller envelope `[collab] from agent=<ns>/<name> session=<uuid> kind=<send|reply|channel> message=<message_id>`, with `in_reply_to` and `task` on replies. This is checked on the forwarder's record of the message (`GET /ui/api/messages/{id}`), which is deterministic.
+- `P1/create-waits`: `a2a_send` without `session_id` returns only after `CreateSession`, always with a `session_id`.
+- `P1/queue-order`: three sends to one busy session give three deliveries in send order, with ≥ 1 busy retry, none dropped, and each next delivery made as soon as the watcher sees the previous turn end.
 - `P1/loop-guard`: a chain past the configured max depth is refused with the loop-guard error at exactly depth + 1. The off switch lets it through.
-- `P1/pr-first-and-cached`: `demo/pr A` twice gives one session for A, cached; then two `demo_post_review` calls with PR numbers #101 and #102.
-- `P1/pr-rapid-clicks`: three fast clicks on A give one session, the queue count reaches ≥ 1, and three reviews in PR order. Pending kc-5yj.12.12 for the path.
+- `P1/pr-first-and-cached`: `demo/pr A` twice gives one session for A, cached; then two reviews in the snapshot (the automatic replies to PR #101 and #102, each with the `in_reply_to` of its request).
+- `P1/pr-rapid-clicks`: three fast clicks on A give one session, the queue count reaches ≥ 1, and three reviews in PR order. The clicks go through the proxy's external entry, so the per-session queue applies.
 - `P1/pr-two-repos`: A and B get separate sessions.
-- `P1/one-trace-per-click`: each click's trace contains its delivery, turn and review tool span.
+- `P1/one-trace-per-click`: each click's trace contains its delivery, the callee's turn and the automatic reply (trace continuity only).
 - `ui-e2e: P1/pr-view`: the buttons fill the cache rows, the session cards, the queue count and the reviews box.
 
-### Phase 2: KVStore and PR tips
+### Phase 2 (KV): KVStore and PR tips
 
 - `P2/kv-tools`: put, get, list and delete through an agent. Each change gives a revision increment and one `collab.kv.change`.
 - `P2/seeded-tips`: after `make demo-seed` the `pr-tips` store holds the seeded keys.
 - `P2/tips-written`: after a review, at least one key exists under the session's prefix (the first characters of its UUID), and its value parses as the tip schema.
-- `P2/admin-clear`: `POST /v1/admin/kv/.../clear` empties the store, and the UI KV table goes empty.
+- `P2/admin-clear`: `POST /v1/admin/kv/.../clear` empties the store, and the UI KV table goes empty. For `pr-tips` the seed entries are re-applied afterwards ([kv-store.md](kv-store.md)).
 - `ui-e2e: P2/kv-table`.
 
-### Phase 3: Channels and the incident scenario
+### Phase 3 (channels): the incident scenario
 
 - `P3/setup-order`: the first alert creates one session per listener of `platform-incidents`. All are ready before the writer's first delivery (span order). The writer session ID is returned and cached.
 - `P3/publish-fanout`: the responder's `channel_publish` gives exactly one delivery per listener session in that instance, and the payload has `incident_type`, `incident_id` and `summary`.
-- `P3/specialist-replies`: each specialist whose type matches replies to the responder session with `a2a_send`. Non-matching specialists send nothing.
+- `P3/specialist-replies`: every listener's output comes back to the responder session as an automatic reply with `in_reply_to` = the publish's `message_id`. In the gateway script `security-specialist` replies too ("not processing this message"), and the responder makes no KV write and no publish in the turn that handles it.
 - `P3/registry-active`: after "Gateway API controller crashed", the registry has an incident with `status: active` by the platform responder.
 - `P3/dependent-alert`: "503s" gives an edge registry record marked `dependent` on the gateway incident, and no `channel_publish` from the edge responder for that alert.
 - `P3/clear-then-new-incident`: clear KV, then "503s" again. The edge responder registers its own `active` incident and publishes to `edge-incidents`.
 - `P3/separate-instances`: the same specialist Agent in both channels runs as two different sessions.
 - `ui-e2e: P3/incident-view`: the full demo script with its four steps.
 
-### Phase 4: Permissions on A2A, KV and Channel (enforce)
+### Phase 4 (enforcement for A2A, KV and channels)
+
+Enforcement is fully built and tested in this phase. The denials are asserted directly: each negative test runs an Agent with a fixed test prompt (or a test Agent with the same labels) that makes exactly the forbidden call, and asserts the `permission_denied` result and the `collab.policy.decision allowed=false` record. Showing a denial on screen with the policy probe buttons is optional ([spec.md](../spec.md), Optional).
 
 - `P4/badges`: the snapshot policy shows enforce for a2a, kv and channel.
-- `P4/allowed-paths`: all of the phase 1–3 scenario tests still pass in enforce mode.
-- `P4/kv-denied`: a specialist's `kv_get` on `incident-registry` is denied, and the denial event names the subject, verb and object.
-- `P4/a2a-create-denied`: a specialist's `a2a_send` with no session to `edge-incident-responder` is denied (`create-session`).
+- `P4/allowed-paths`: all of the phase 1 to 3 scenario tests still pass in enforce mode. Automatic replies (including specialists' replies to the responder) are not policy-checked.
+- `P4/kv-denied`: a specialist's `kv_put` on `incident-registry` is denied, and the denial event names the subject, verb and object. Nothing is written.
+- `P4/a2a-denied-reviewer`: a specialist with a test prompt (or a test Agent labelled role `specialist`) calls `a2a_send` to `pr-reviewer` and is denied (`pr-reviewer` accepts messages from no Agent).
+- `P4/a2a-denied-specialist`: a responder's `a2a_send` to a specialist session is denied (specialists accept messages from no Agent; channel deliveries are not checked).
+- `P4/a2a-grant`: `echo-a` → `echo-b` is denied while `echo-b`'s annotation does not list `echo-a`, and allowed once it grants `send`.
 - `P4/channel-denied`: `channel_publish` by a non-writer Agent is denied.
-- The probe triggers are pending kc-5yj.12.13.
-- `ui-e2e: P4/denials`: the probe buttons give denial cards.
+- `ui-e2e: P4/denials` (optional, only if the policy probe buttons are built): each probe gives a denial card.
 
-### Phase 5: ObjectStore and PR context loading
+### Phase 5 (objects): ObjectStore, PR context loading and incident reports
 
-- `P5/claim-check`: `object_fetch` returns a presigned URL that works for about 5 minutes and is expired after that. The fetch emits `collab.object.fetch issued`.
-- `P5/context-loaded`: the first repo A PR gives claim checks issued for exactly the objects in repo A's routing table. The review mentions their use; the test checks `demo_post_review` was called, not the text.
+- `P5/claim-check`: `object_fetch` returns a presigned URL that works for about 5 minutes and is expired after that. The fetch emits `collab.object.fetch` and is listed in `GET /v1/objects` with `direction: fetch`, state `issued`.
+- `P5/context-loaded`: the first repo A PR gives claim checks issued for exactly the objects in repo A's routing table. The test checks that a review (the automatic reply) arrived, not its text.
 - `P5/no-refetch`: a second PR to the same session issues no new claim checks for objects already loaded.
-- `ui-e2e: P5/object-boxes`.
+- `P5/incident-report-upload`: after "Gateway API controller crashed", each replying specialist calls `object_upload` on `incident-reports` for `<incident_id>-<specialty>`. `GET /v1/objects` shows each upload with `direction: upload`, reaching state `uploaded` (the specialist's `wget --post-file` reached the proxy's claim URL and the key exists in the collab bucket), and the specialist's automatic reply names the object (upload design pending kc-5yj.12.26).
+- `P5/report-readable`: a responder test session (responders have EgressPolicy `collab-rustfs`) calls `object_fetch` for an uploaded report and runs the returned command; the report lands in its data directory and the sha256 matches. The scripted responder prompts don't fetch reports.
+- `ui-e2e: P5/object-boxes`: loaded-object boxes on PR session cards and uploaded-object boxes on specialist cards.
 
-### Phase 6: Permissions on objects
+### Phase 6 (enforcement for object stores)
 
-- `P6/object-denied`: the restricted-area PR probe gives an `object_fetch` denial, and the review still lands.
-- `P6/allowed-objects`: phase 5 still passes with object policy in enforce mode.
+Fully built and tested, like phase 4; denials are asserted directly, not through the optional probe buttons.
 
-### Phase 7: Polish
+- `P6/allowed-objects`: phase 5 (objects) still passes with object policy in enforce mode: `pr-reviewer` reads `pr-context`, specialists write `incident-reports`, responders read them.
+- `P6/fetch-denied`: an Agent without `read` on `pr-context` (with `pr-reviewer` removed from its access) gets `permission_denied` from `object_fetch`, no URL is minted, and the review still lands noting "context unavailable".
+- `P6/upload-denied`: a responder's `object_upload` to `incident-reports` gets `permission_denied` (responders hold only `read`), and no upload claim check is minted.
+- `ui-e2e: P6/object-denial` (optional, only if the restricted-area probe is built).
+
+### Phase 7 (polish)
 
 - `ui-e2e: P7/full-demo`: scenario A then C, end to end, on the laptop.
-- `ui-e2e: P7/ec2-smoke`: the same against the EC2 + ALB stand-up, with `BASE_URL`.
+- `ui-e2e: P7/ec2-smoke`: the same against the EC2 + ALB stand-up, with `BASE_URL`. There is no login front to pass.
 - `ui-e2e: P7/kagent-extension`: only if the optional extension is built.
-- The screen recording is not a test.
+- The optional 2-minute screen recording is not a test.
