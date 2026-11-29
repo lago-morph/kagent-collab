@@ -13,6 +13,7 @@ Related files: `crds.md` (the `ObjectStore` type), `policy.md`, `identity.md`, `
 | `kagent install` writes the credentials into Secret `ate-system/kagent-rustfs-credentials` with keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and points Atelet at `http://rustfs.ate-system.svc:9000`, region `us-east-1`, path-style. | `kagent/go/core/pkg/install/substrate_init.go` `prepareRustFSCredentials`; `substrate_values.go` `resolveAteletValues` |
 | RustFS has a **NetworkPolicy** that admits ingress on the API port only from pods labelled `app` in (`ate-api-server`, `atelet`) and from the bucket-init Job. The egress gateway, the proxy and any seed Job are not admitted. | `rustfs.yaml`, last document |
 | All actor TCP leaves through the Substrate egress gateway (`atenet-egress`, an agentgateway). DNS resolves only hostnames in the actor's egress policy. Cleartext HTTP is proxied per request; a request denied by policy gets 403. Credential injection only happens when a destination has `authentication` and the request carries the header. | `substrate/docs/guides/network-egress.md`; `substrate/charts/substrate/templates/atenet-egress.yaml` (internal HTTP listener with `substrateEgress`) |
+| Measured in phase 0: inside the sandbox, **short Service names don't resolve** (`bad address rustfs.ate-system.svc`), so every host a session uses is the FQDN `<svc>.<ns>.svc.cluster.local`. And the egress gateway **strips the port from the `Host` header** when it forwards (`rustfs.ate-system.svc.cluster.local`, not `…:9000`). SigV4 signs the host with its port, so a URL presigned for `:9000` gets 403 through egress, while the same URL works from a plain pod. Hence our own Service `collab-rustfs` on port 80 (below). | phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
 | `EgressPolicy` grants extra origins (`http://host:port` allowed), referenced from `Agent.spec.egressPolicyRefs`. | `kagent/go/api/v1alpha3/egresspolicy_types.go`, `agent_types.go` |
 | The Claude harness image is `alpine:3.22` plus `bash ca-certificates git`: busybox `wget`, `tar`, `gzip` and `sha256sum` are present; curl is not. Workspace is `/data/workspace` on the durable `/data` volume. | `kagent/go/harness/claude/Dockerfile`; `harness/claude/executor/executor.go` |
 | `/data` survives the quiesce after every turn, and is uploaded to and restored from snapshot storage on each suspend and resume. `/tmp` does not survive. | `ai/reviews/substrate.md` finding 4 (verified there) |
@@ -85,7 +86,7 @@ Returns:
 
 ```json
 {
-  "url": "http://rustfs.ate-system.svc:9000/kagent-collab/objectstores/kagent/pr-context/repo-a-snapshot.tar.gz?X-Amz-Algorithm=AWS4-HMAC-SHA256&...",
+  "url": "http://collab-rustfs.ate-system.svc.cluster.local/kagent-collab/objectstores/kagent/pr-context/repo-a-snapshot.tar.gz?X-Amz-Algorithm=AWS4-HMAC-SHA256&...",
   "expires_at": "2026-11-29T10:05:00Z",
   "bytes": 48213,
   "sha256": "9f2c...",
@@ -129,9 +130,9 @@ A denied call is reported as a denial and logged as `collab.object.fetch` with `
 
 ### Presigning
 
-- aws-sdk-go-v2 `s3.PresignClient.PresignGetObject`, endpoint `http://rustfs.ate-system.svc:9000`, path-style, region `us-east-1`, expiry 300 s.
+- aws-sdk-go-v2 `s3.PresignClient.PresignGetObject`, endpoint `http://collab-rustfs.ate-system.svc.cluster.local` (port 80, so no port in the URL), path-style, region `us-east-1`, expiry 300 s. The proxy's own S3 calls (`HeadObject`, `PutObject`) use the same endpoint.
 - Presigning is a local computation (HMAC over the request), so only `HeadObject` needs the network.
-- The signed host is exactly `rustfs.ate-system.svc:9000`, the same string as the `EgressPolicy` origin and the DNS name the session resolves. Using `.svc.cluster.local` in one place and `.svc` in another would break the signature or the egress match.
+- The signed host is exactly `collab-rustfs.ate-system.svc.cluster.local`, with no port: the same string as the `EgressPolicy` origin, the FQDN the session resolves, and the `Host` the egress gateway forwards. A port in the URL, or a short name such as `.svc`, breaks the signature (403) or the DNS lookup in the sandbox.
 - Credentials: the proxy reads `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` from Secret `kagent/collab-rustfs-credentials`, which the deployment copies from `ate-system/kagent-rustfs-credentials` (a Secret cannot be mounted across namespaces). These are RustFS root credentials; acceptable for a throwaway demo, and they never reach a session.
 
 ### Errors
@@ -156,7 +157,7 @@ Returns:
 
 ```json
 {
-  "url": "http://kagent-collab.kagent.svc:8090/v1/claims/3q2-7w...",
+  "url": "http://kagent-collab.kagent.svc.cluster.local:8090/v1/claims/3q2-7w...",
   "expires_at": "2026-11-29T10:05:00Z",
   "source_dir": "/data/workspace/upload/incident-reports/inc-0001-kubernetes",
   "max_bytes": 16777216,
@@ -164,19 +165,19 @@ Returns:
 }
 ```
 
-The **upload claim check** is a short-lived URL **on the proxy**, not on RustFS. Measured in phase 0: the Claude harness image has busybox `wget`, `tar`, `gzip`, `git` and `bash`, and no curl, python or node. busybox `wget` can only GET, or POST a raw body (`--post-file`), so it can neither PUT to a presigned RustFS URL nor send the multipart form an S3 presigned POST needs. So the session posts the raw tarball to the proxy, and the proxy writes it to RustFS with its own credentials.
+The **upload claim check** is a short-lived URL **on the proxy**, not on RustFS. Measured in phase 0: the Claude harness image has busybox `wget`, `tar`, `gzip`, `git` and `bash`, and no curl, python or node. busybox `wget` can only GET, or POST a raw body (`--post-file`), so it can neither PUT to a presigned RustFS URL nor send the multipart form an S3 presigned POST needs. So the session posts the tarball to the proxy, and the proxy writes it to RustFS with its own credentials. The tarball is **base64-encoded** first: busybox `wget --post-file` reads the file as a C string and stops at the first NUL byte, so a raw `.tgz` arrived as 3 bytes, while the base64 form arrived intact (measured in phase 0, [../spikes/README.md](../spikes/README.md)).
 
 - `token` is 128 random bits (base64url), valid for `limits.objects.presignSeconds` (300 s), single use, and bound to the session, store and object it was minted for.
-- `command` packs the upload directory and posts it:
+- `command` packs the upload directory, base64-encodes the tarball and posts it. The core is `tar -czf f.tgz -C <dir> . && base64 f.tgz > f.b64 && wget -q --post-file=f.b64 --header='Content-Type: application/base64' -O- <claim-url>`, run in `/tmp` (discarded at quiesce):
 
 ```sh
-set -e; s=/data/workspace/upload/incident-reports/inc-0001-kubernetes; f=/tmp/collab-up.tgz; \
-tar -czf "$f" -C "$s" .; wget -q --post-file="$f" -O- '<url>'; rm -f "$f"
+cd /tmp && tar -czf f.tgz -C /data/workspace/upload/incident-reports/inc-0001-kubernetes . && base64 f.tgz > f.b64 && \
+wget -q --post-file=f.b64 --header='Content-Type: application/base64' -O- '<url>' && rm -f f.tgz f.b64
 ```
 
 The proxy renders the exact line; the agent runs it as given, after writing its files into `source_dir` (the prompt says so). `wget` prints the proxy's JSON answer `{"object": "...", "bytes": n, "sha256": "..."}`; a non-2xx answer makes it exit non-zero.
 
-The proxy's origin is already in every agent's egress, because kagent adds the RemoteMCPServer origin automatically. `wget` sends no `Authorization` header, so the egress gateway injects no actor JWT, and the token alone authorizes the upload. (`/v1/claims/*` is exempt from the actor-JWT accident guard on `/v1/*`, [ui.md](ui.md).)
+The proxy's origin is already in every agent's egress, because kagent adds the RemoteMCPServer origin automatically. So the claim URL uses exactly that origin, the FQDN `http://kagent-collab.kagent.svc.cluster.local:8090` (short names don't resolve in the sandbox). `wget` sends no `Authorization` header, so the egress gateway injects no actor JWT, and the token alone authorizes the upload. (`/v1/claims/*` is exempt from the actor-JWT accident guard on `/v1/*`, [ui.md](ui.md).)
 
 ### Steps inside the proxy
 
@@ -191,11 +192,15 @@ object_upload (MCP tool)
   -> report to liveview.Sink; log collab.object.upload (decision=allow)
   -> return {url, expires_at, source_dir, max_bytes, command}
 
-POST /v1/claims/{token} (raw body)
+POST /v1/claims/{token} (Content-Type: application/base64)
   -> token unknown, used or expired                 403
-  -> stream the body to RustFS PutObject objectstores/<ns>/<store>/<object>.tar.gz,
-     hashing as it goes; more than limits.objects.maxBytes   413, nothing stored
-  -> set x-amz-meta-sha256; mark the token used
+  -> Content-Type not application/base64            415, nothing stored
+  -> base64-decode the body (busybox wraps lines at 76 characters; newlines are ignored)
+                                                    invalid base64: 400, nothing stored
+  -> check size: decoded bytes over limits.objects.maxBytes   413, nothing stored
+  -> compute sha256 of the decoded bytes
+  -> write the decoded tarball to RustFS PutObject objectstores/<ns>/<store>/<object>.tar.gz
+     with x-amz-meta-sha256; mark the token used
   -> claim state uploaded (bytes, sha256); report to liveview.Sink
   -> 200 {object, bytes, sha256}
 ```
@@ -209,9 +214,9 @@ Downloads go straight from RustFS (measured in phase 0: a presigned GET returns 
 ```
 session shell (busybox wget)
   -> atunnel (mTLS CONNECT)  -> atenet-egress (agentgateway, ate-system)
-       policy: Agent's EgressPolicy collab-rustfs allows http://rustfs.ate-system.svc:9000
-       no authentication on that destination: request forwarded untouched
-  -> rustfs.ate-system.svc:9000   (admitted by NetworkPolicy collab-rustfs-ingress)
+       policy: Agent's EgressPolicy collab-rustfs allows http://collab-rustfs.ate-system.svc.cluster.local
+       no authentication on that destination; Host forwarded without a port
+  -> Service collab-rustfs.ate-system:80 -> rustfs pod :9000   (admitted by NetworkPolicy collab-rustfs-ingress)
        validates SigV4 query signature and expiry, streams the object
 ```
 
@@ -225,12 +230,24 @@ What is needed:
    metadata: {name: collab-rustfs, namespace: kagent}
    spec:
      destinations:
-     - origin: http://rustfs.ate-system.svc:9000     # no authentication block
+     - origin: http://collab-rustfs.ate-system.svc.cluster.local     # FQDN, port 80; no authentication block
    ```
 
    This also makes the hostname resolvable through the actor's DNS relay.
 
-2. **NetworkPolicy** `collab-rustfs-ingress` in `ate-system`, confirmed necessary in phase 0: Substrate's own policy admits only ate-api-server, atelet and the bucket-init Job. NetworkPolicies are additive, so this opens RustFS without editing Substrate's chart:
+2. **Service** `collab-rustfs` in `ate-system`, our own, next to Substrate's `rustfs`. It listens on port 80, so the presigned URL has no port and the signed `Host` matches the portless `Host` the egress gateway forwards:
+
+   ```yaml
+   apiVersion: v1
+   kind: Service
+   metadata: {name: collab-rustfs, namespace: ate-system}
+   spec:
+     selector: {app: rustfs}
+     ports:
+     - {name: s3, protocol: TCP, port: 80, targetPort: 9000}
+   ```
+
+3. **NetworkPolicy** `collab-rustfs-ingress` in `ate-system`, confirmed necessary in phase 0: Substrate's own policy admits only ate-api-server, atelet and the bucket-init Job. NetworkPolicies are additive, so this opens RustFS without editing Substrate's chart. It matches the pod port 9000, which is what traffic through Service `collab-rustfs` arrives on:
 
    ```yaml
    apiVersion: networking.k8s.io/v1
@@ -249,10 +266,10 @@ What is needed:
 
    The proxy pod and the seed Job carry `collab.kagent.dev/rustfs-client: "true"`.
 
-**Why the egress gateway doesn't break a presigned GET:**
+**How a presigned GET survives the egress gateway:**
 
 - The query string carries the whole credential, and a forward HTTP proxy passes the request target through. Nothing in the egress config rewrites paths or queries.
-- SigV4 signs the `Host` header. The PEP routes to the authorized hostname and does not rewrite `Host` (`network-egress.md`, trust boundary). Extra headers the gateway may add (for example `X-Forwarded-For`) are not in `SignedHeaders`.
+- SigV4 signs the `Host` header. The gateway forwards `Host` **without the port** (measured in phase 0), so the URL must not carry one: that is why the proxy presigns against Service `collab-rustfs` on port 80. Extra headers the gateway may add (for example `X-Forwarded-For`) are not in `SignedHeaders`.
 - The one real hazard is an `Authorization` header: S3 rejects a request that carries both query auth and an `Authorization` header. So the `collab-rustfs` destination has **no** `authentication` block, and the command sends no `Authorization` header.
 
 ## Tracking what each session fetched and uploaded
@@ -286,8 +303,8 @@ Happy paths:
 - The returned `command`, run in an `alpine:3.22` container on the same network (busybox only), produces `target_dir` with the expected files and the marker, and leaves nothing in `/tmp`.
 - Bare store name resolves in the caller's namespace.
 - Claim recorded: `GET /v1/objects` shows the entry with `direction: fetch`; a repeat fetch updates `issued_at` without a second entry; the sink gets one event per call.
-- Upload: `object_upload` returns a proxy claim URL; the returned `command`, run in an `alpine:3.22` container (busybox only) after writing `source_dir/report.md`, posts the tarball; the proxy creates the key with `x-amz-meta-sha256` matching the tarball, answers `{object, bytes, sha256}`, and the claim moves to `uploaded`; `object_fetch` of that object by another subject then returns it with the same sha256.
-- Upload token reused, unknown or expired → 403 and nothing stored; body over `limits.objects.maxBytes` → 413 and nothing stored; the claim stays `issued`.
+- Upload: `object_upload` returns a proxy claim URL; the returned `command`, run in an `alpine:3.22` container (busybox only) after writing `source_dir/report.md` plus a binary file, posts the base64-encoded tarball; the stored object is byte-identical to the tarball (no truncation at a NUL byte); the proxy creates the key with `x-amz-meta-sha256` matching the tarball, answers `{object, bytes, sha256}`, and the claim moves to `uploaded`; `object_fetch` of that object by another subject then returns it with the same sha256.
+- Upload token reused, unknown or expired → 403 and nothing stored; missing `Content-Type: application/base64` → 415; invalid base64 → 400; decoded body over `limits.objects.maxBytes` → 413; nothing stored in each case, and the claim stays `issued`.
 
 Errors and edges:
 - Unknown store, store not `Ready` → `not_found`; missing object key → `not_found`.

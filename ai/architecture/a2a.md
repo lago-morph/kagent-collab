@@ -33,8 +33,8 @@ It does **not** verify callers ([identity.md](identity.md)), decide access ([pol
 | **Busy signal (measured):** a send while the session runs a task is rejected **at once** with JSON-RPC error **`-32004` "resource conflict"**, reason `UNSUPPORTED_OPERATION`. It happens **before** dispatch, so a retry is safe. (In source the same code also covers an unsettled runtime and a session mid-lifecycle.) | `go/core/internal/database/session_tasks.go:49-60`; `interactions.go` `reserveDispatch`, `resolveSend`; phase-0 spike |
 | A retry with the **same message ID** is safe: an already-accepted message returns the existing task and is not run twice. | `session_tasks.go:39-47`; `interactions.go` `PrepareSend` |
 | `configuration.returnImmediately` makes the gateway return the task without waiting for the turn. | `go/core/internal/a2agateway/interactions.go:73` |
-| `GetTask` reads the task from the store. It does **not** wake or dial the actor, so polling is cheap. Measured: the state goes `TASK_STATE_SUBMITTED` → a terminal state, and the final message comes back in `status.message` (`ROLE_AGENT`, with `taskId`). | `interactions.go:86-100` (`GetTask` → `store.GetSessionTask`); phase-0 spike |
-| Reply text: the text parts of `status.message`; if empty, kagent's `taskReply` order (artifacts, then the last agent message in history). | `go/core/internal/mcp/server.go:274-293` (`taskReply`); phase-0 spike |
+| `GetTask` reads the task from the store. It does **not** wake or dial the actor, so polling is cheap. Measured: the state goes `TASK_STATE_SUBMITTED` → a terminal state. On a completed Claude-harness task **`status.message` is empty**, and the answer is in `artifacts[].parts[].text`, split into many small fragments. | `interactions.go:86-100` (`GetTask` → `store.GetSessionTask`); phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
+| Reply text: the concatenation, in order, of every text part of every artifact (`artifacts[].parts[].text`); if there is none, the text parts of `status.message`. | `go/core/internal/mcp/server.go:274-293` (`taskReply`); phase-0 spike |
 | The task has ended when it is terminal (`completed`, `failed`, `canceled`, `rejected`) or `input-required` / `auth-required` (kagent quiesces the session). | `a2agateway/interactions.go:323-329` |
 
 ## How replies work
@@ -43,7 +43,7 @@ It does **not** verify callers ([identity.md](identity.md)), decide access ([pol
 
 1. Every send the proxy makes sets `configuration.returnImmediately: true` and the header `A2A-Version: 1.0`. The response is the `Task`, in `TASK_STATE_SUBMITTED` (about 0.45 s, measured).
 2. The **task watcher** calls A2A `GetTask{id, historyLength: 1}` as the owner every `a2a.watch.pollInterval` (2 s), until the task has ended. This reads kagent's store only and never wakes the callee.
-3. When the task has ended, the proxy builds the reply from the task's `status.message` (`ROLE_AGENT`): its text parts, or `(no text)`.
+3. When the task has ended, the proxy builds the reply text: all `artifacts[].parts[].text` fragments joined in order, with no separator added; if the artifacts have no text, the text parts of `status.message` (`ROLE_AGENT`); if neither has text, `(no text)`.
 4. It enqueues the reply into the **caller's** session queue as `kind=reply`, with `in_reply_to` = the `message_id` of the message the task answered. If the caller is busy, the reply waits in its queue like any other message.
 
 Rules:
@@ -304,7 +304,8 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - 25 items: no drop, and a warning at 21.
 
 `a2a/reply`
-- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with a `ROLE_AGENT` `status.message`): the caller gets one `kind=reply` with that text, `in_reply_to` = the send's `message_id`, and `task=` the task ID.
+- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with an empty `status.message` and the answer split across several `artifacts[].parts[].text` fragments, as the Claude harness does): the caller gets one `kind=reply` whose text is the fragments joined in order, `in_reply_to` = the send's `message_id`, and `task=` the task ID.
+- A completed task with no artifact text and a `ROLE_AGENT` `status.message`: the reply carries the `status.message` text.
 - A caller that sends to three Agents gets three replies, each with the right `in_reply_to`.
 - The callee ends `failed`: the reply carries whatever output the task has, or `(no text)`.
 - A reply never earns a reply: after the caller's reply-triggered turn ends, nothing goes back to the callee. Total messages: two.

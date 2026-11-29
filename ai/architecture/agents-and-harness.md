@@ -1,6 +1,6 @@
 # Agents and harness
 
-Every demo `Agent`, the shared `ModelConfig`, `Harness`, `RemoteMCPServer` and `EgressPolicy`, the system prompt outlines, and the `collab.kagent.dev/access` annotations. All objects live in namespace `kagent`, next to the proxy (`kagent-collab.kagent.svc:8090`).
+Every demo `Agent`, the shared `ModelConfig`, `Harness`, `RemoteMCPServer` and `EgressPolicy`, the system prompt outlines, and the `collab.kagent.dev/access` annotations. All objects live in namespace `kagent`, next to the proxy (`kagent-collab.kagent.svc.cluster.local:8090`; sessions always use the FQDN, because short Service names don't resolve inside the sandbox).
 
 Related files: `policy.md` (annotation format), `a2a.md` (envelope, automatic replies), `channels.md` (`Channel`, `channel_publish`), `kv-store.md`, `object-store.md`, `mcp-layer.md` (tool list), `ui-spec.md` (the buttons that send the requests below). Names follow [../glossary.md](../glossary.md).
 
@@ -50,7 +50,7 @@ metadata: {name: collab, namespace: kagent}
 spec:
   description: Collaboration primitives - messaging other agent sessions, channels, shared KV, claim-check objects.
   protocol: STREAMABLE_HTTP
-  url: http://kagent-collab.kagent.svc:8090/mcp
+  url: http://kagent-collab.kagent.svc.cluster.local:8090/mcp   # FQDN: called from inside the sandbox
   timeout: 30s
   actorJwt:
     audiences: [kagent-collab, kagent-agent-info]
@@ -60,11 +60,12 @@ kind: EgressPolicy
 metadata: {name: collab-rustfs, namespace: kagent}
 spec:
   destinations:
-  - origin: http://rustfs.ate-system.svc:9000    # presigned GET; no authentication (object-store.md)
+  - origin: http://collab-rustfs.ate-system.svc.cluster.local    # our Service, port 80 -> RustFS 9000; FQDN; presigned GET; no authentication (object-store.md)
 ```
 
+- **RustFS host.** The origin is our Service `collab-rustfs` in `ate-system` (port 80 → 9000) by its FQDN, and the proxy presigns against the same host with no port. Both measured in phase 0: short Service names don't resolve inside the sandbox, and the egress gateway strips the port from `Host`, which breaks SigV4 on `:9000` (403).
 - **Model and reasoning.** The model stays configurable in the ModelConfig, as the owner asked. Reasoning lives in the Harness as `MAX_THINKING_TOKENS=1024`, the smallest thinking budget the API accepts. A phase-0 spike confirms Claude Code honours it in `-p` mode; if not, drop the variable and accept Haiku's default.
-- **No custom harness image.** busybox `wget`, `tar` and `sha256sum` in the stock Claude image (measured: no curl, python or node) are enough for both claim checks: a presigned RustFS GET for `object_fetch`, and `wget --post-file` to the proxy's claim URL for `object_upload` (`object-store.md`). `workload.image` stays unset.
+- **No custom harness image.** busybox `wget`, `tar` and `sha256sum` in the stock Claude image (measured: no curl, python or node) are enough for both claim checks: a presigned RustFS GET for `object_fetch`, and busybox `base64` plus `wget --post-file` to the proxy's claim URL for `object_upload` (the tarball is base64-encoded because `--post-file` stops at the first NUL byte; `object-store.md`). `workload.image` stays unset.
 - `harnesses.enabled` in kagent's chart would also render a `claude-default` Harness; we use our own so the env var does not touch other agents.
 - The RemoteMCPServer origin is added to every agent's egress automatically, with the actor JWT injected (kagent translator `claude/mcp.go`).
 

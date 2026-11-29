@@ -27,7 +27,7 @@ Everything we add lives in namespace `kagent`, unless a row says otherwise.
 | Model key | Secret `kagent-anthropic`, key `ANTHROPIC_API_KEY` | Created by `kagent install`. |
 | Object bucket | `kagent-collab` on the bundled RustFS | |
 | RustFS credentials | Secret `collab-rustfs-credentials` | Copied from `ate-system/kagent-rustfs-credentials`. |
-| RustFS access | NetworkPolicy `collab-rustfs-ingress` (in `ate-system`), EgressPolicy `collab-rustfs` | |
+| RustFS access | Service `collab-rustfs` and NetworkPolicy `collab-rustfs-ingress` (both in `ate-system`), EgressPolicy `collab-rustfs` | `collab-rustfs` is port 80 → 9000, so claim-check URLs carry no port (2.7). |
 | Seeding | ConfigMap `collab-demo-objects`, Job `collab-demo-seed` | |
 | Observability | Namespace `observability`: DaemonSet and Service `collab-collector`, Deployment and Service `otel-lgtm` | |
 | Proxy image | `localhost:5001/kagent-collab:<git-sha>` | Pushed to the `kind-registry` container that `make demo-up` starts (2.2). |
@@ -179,8 +179,9 @@ config:
     logs:    { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
   runtimeDefaults:
     telemetry:                     # every managed agent runtime
-      traces:  { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
-      metrics: { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+      # runs inside the sandbox: FQDN only (short names don't resolve there), OTLP over HTTP
+      traces:  { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/traces,  protocol: http/protobuf }
+      metrics: { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/metrics, protocol: http/protobuf }
       # content capture stays off: message and review text never go into telemetry
 ```
 
@@ -193,7 +194,16 @@ ANTHROPIC_API_KEY="$(<~/.secrets/claude-api-key)" \
 kubectl --context kind-kagent-collab-demo -n kagent get harness,workerpool,modelconfig
 ```
 
-- Re-running the same command is an idempotent upgrade: every step is `helm upgrade --install`, and existing keys and secrets are preserved.
+- Re-running the same command is an idempotent upgrade: every step is `helm upgrade --install`, and existing keys and secrets are preserved. It re-supplies the key from `~/.secrets/claude-api-key`, so Secret `kagent-anthropic` stays current.
+- **Any other `helm upgrade` of the kagent release must re-supply the key.** Measured in phase 0: a `helm upgrade --reuse-values` of the kagent release reset Secret `kagent-anthropic` to the install-time key, and turns then failed with "Invalid API key". So every such upgrade adds `--set-file providers.anthropic.apiKey=$HOME/.secrets/claude-api-key`, or re-applies the Secret afterwards without printing the key:
+
+  ```bash
+  kubectl --context kind-kagent-collab-demo -n kagent create secret generic kagent-anthropic \
+    --from-file=ANTHROPIC_API_KEY=$HOME/.secrets/claude-api-key --dry-run=client -o yaml \
+    | kubectl --context kind-kagent-collab-demo apply -f -
+  ```
+
+  The demo's own steps change the kagent release only by re-running `kagent install` (2.3, 2.4), never with a bare `helm upgrade`.
 - Expect 10 to 20 minutes on a cold cache, mostly image pulls. Record the time in phase 0.
 - The telemetry endpoints point at `collab-collector`, which section 2.6 installs first.
 
@@ -323,7 +333,7 @@ Everything is in namespace `observability`; the manifests are in `deploy/manifes
   - Service `collab-collector` ports: 4317 (gRPC), 4318 (HTTP), 13133 (health).
   - ServiceAccount with a ClusterRole for `k8sattributes`: `get`, `list` and `watch` on `pods`, `namespaces` and `replicasets` (apps).
   - Exports to `otel-lgtm:4317` only. The visualizer does not read telemetry; it is driven by the proxy's own events.
-- **Producers**: the controller and the runtimes (`kagent-values.yaml`, 2.3), the proxy (its config, `architecture/observability.md`) and agentgateway (2.5) all send OTLP to `collab-collector.observability.svc:4317`.
+- **Producers**: the controller (`kagent-values.yaml`, 2.3), the proxy (its config, `architecture/observability.md`) and agentgateway (2.5) send OTLP gRPC to `collab-collector.observability.svc:4317`. The runtimes run inside the sandbox, so they use the FQDN over OTLP HTTP, `http://collab-collector.observability.svc.cluster.local:4318/v1/<signal>` (`http/protobuf`): measured in phase 0, short names don't resolve there and the export fails silently.
   - The endpoint must be a DNS name.
   - The kagent compiler adds a runtime's OTLP endpoint to that runtime's egress destinations (`docs/architecture/telemetry.md`, "Enabling export"), so sessions reach the collector through the Substrate egress gateway.
   - The phase-0 spike "trace continuity" confirms this path works.
@@ -332,7 +342,7 @@ Apply the observability stack **before** `kagent install` in `make demo-up`, so 
 
 ### 2.7 RustFS bucket and credentials for the proxy
 
-RustFS (`rustfs.ate-system.svc:9000`, path-style, region `us-east-1`) comes with Substrate.
+RustFS (`rustfs.ate-system.svc:9000`, path-style, region `us-east-1`) comes with Substrate. The proxy and sessions reach it through our own Service `collab-rustfs` (port 80, step 2).
 
 - Its credentials, `rustfsadmin`/`rustfsadmin` by default, are in Secret `ate-system/kagent-rustfs-credentials` with keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (`go/core/pkg/install/substrate_values.go`, `substrate_init.go`).
 - Substrate's NetworkPolicies deny all ingress in `ate-system`. RustFS admits only `ate-api-server`, `atelet` and its bucket-init Job (`substrate/charts/substrate/templates/rustfs.yaml`, `ate-system-networkpolicies.yaml`).
@@ -349,11 +359,12 @@ Steps (in `make demo-up`; the bucket itself is created by `make demo-seed`):
    ```
 
    These are RustFS root credentials. That is acceptable for a throwaway demo; they never reach a session.
-2. Apply NetworkPolicy `collab-rustfs-ingress` in `ate-system` (the phase-0 spike confirmed it is necessary: Substrate's own policy admits only ate-api-server, atelet and the bucket-init Job). It admits, on TCP 9000, pods labelled `app=atenet-egress` (claim-check downloads from sessions) and pods in `kagent` labelled `collab.kagent.dev/rustfs-client: "true"` (the proxy and the seed Job). The full YAML is in [architecture/object-store.md](architecture/object-store.md). NetworkPolicies are additive, so Substrate's chart is not edited.
-3. Apply EgressPolicy `collab-rustfs` in `kagent` with origin `http://rustfs.ate-system.svc:9000` and no authentication block. The Agents that download objects reference it from phase 5 (objects): `pr-reviewer` (`object_fetch`) and the two responders (reading incident reports). The specialists don't: their uploads go to the proxy. The signed host must be exactly `rustfs.ate-system.svc:9000` everywhere.
-4. `make demo-seed` (2.10) creates bucket `kagent-collab` if it is missing and uploads the seeded objects.
+2. Apply Service `collab-rustfs` in `ate-system`: port 80 → targetPort 9000, selector `app=rustfs`. The proxy presigns against `http://collab-rustfs.ate-system.svc.cluster.local`, with no port. Both reasons were measured in phase 0: the egress gateway strips the port from the `Host` header, which breaks SigV4 for a URL signed for `:9000` (403); and short Service names don't resolve inside the sandbox, so always use the FQDN. The YAML is in [architecture/object-store.md](architecture/object-store.md#download-path-from-the-session).
+3. Apply NetworkPolicy `collab-rustfs-ingress` in `ate-system` (the phase-0 spike confirmed it is necessary: Substrate's own policy admits only ate-api-server, atelet and the bucket-init Job). It admits, on TCP 9000 (the pod port that Service `collab-rustfs` forwards to), pods labelled `app=atenet-egress` (claim-check downloads from sessions) and pods in `kagent` labelled `collab.kagent.dev/rustfs-client: "true"` (the proxy and the seed Job). The full YAML is in [architecture/object-store.md](architecture/object-store.md). NetworkPolicies are additive, so Substrate's chart is not edited.
+4. Apply EgressPolicy `collab-rustfs` in `kagent` with origin `http://collab-rustfs.ate-system.svc.cluster.local` and no authentication block. The Agents that download objects reference it from phase 5 (objects): `pr-reviewer` (`object_fetch`) and the two responders (reading incident reports). The specialists don't: their uploads go to the proxy. The signed host must be exactly `collab-rustfs.ate-system.svc.cluster.local`, with no port, everywhere.
+5. `make demo-seed` (2.10) creates bucket `kagent-collab` if it is missing and uploads the seeded objects.
 
-Downloads use a presigned GET straight from RustFS (measured in phase 0: it works; tampered and expired URLs are rejected). The harness image has no client that can PUT, so uploads post the tarball with `wget --post-file` to a single-use claim URL on the proxy (`/v1/claims/{token}`), and the proxy streams it into RustFS with its own credentials ([architecture/object-store.md](architecture/object-store.md#object_upload)).
+Downloads use a presigned GET straight from RustFS (measured in phase 0: it works; tampered and expired URLs are rejected). The harness image has no client that can PUT, so uploads post the base64-encoded tarball (busybox `wget --post-file` truncates binary at the first NUL byte) with `wget --post-file` to a single-use claim URL on the proxy (`/v1/claims/{token}`), and the proxy streams it into RustFS with its own credentials ([architecture/object-store.md](architecture/object-store.md#object_upload)).
 
 ### 2.8 The proxy: Deployment, Service, RBAC, RemoteMCPServer
 
@@ -400,7 +411,7 @@ metadata: {name: collab, namespace: kagent}
 spec:
   description: Collaboration tools - A2A between sessions, channels, KV stores, object claim checks.
   protocol: STREAMABLE_HTTP
-  url: http://kagent-collab.kagent.svc:8090/mcp
+  url: http://kagent-collab.kagent.svc.cluster.local:8090/mcp   # FQDN: the session runtime calls it, and short names don't resolve in the sandbox
   timeout: 30s
   actorJwt:
     audiences: [kagent-collab, kagent-agent-info]
@@ -411,12 +422,12 @@ spec:
 
 Network path checklist (all verified in phase 0):
 
-- session → egress gateway → `kagent-collab:8090/mcp`;
+- session → egress gateway → `kagent-collab.kagent.svc.cluster.local:8090/mcp` (FQDN; also the origin of the upload claim URL);
 - proxy → `kagent-controller:8083` (h2c gRPC and A2A HTTP);
 - proxy → `idp.ate-system.svc:443` (allowed by Substrate's `ate-idp-server` policy, which admits any source);
-- proxy → `rustfs.ate-system.svc:9000` (`collab-rustfs-ingress`);
+- proxy → `collab-rustfs.ate-system.svc.cluster.local:80` → RustFS pod :9000 (`collab-rustfs-ingress`);
 - proxy → Kubernetes API;
-- session → egress gateway → `rustfs.ate-system.svc:9000` (claim checks, phase 5 (objects)).
+- session → egress gateway → `collab-rustfs.ate-system.svc.cluster.local:80` → RustFS pod :9000 (claim checks, phase 5 (objects)).
 
 The `kagent` namespace has no NetworkPolicies of its own.
 
@@ -482,7 +493,7 @@ Variables:
 | Target | Does |
 | --- | --- |
 | `demo-preflight` | The checks in 2.1. |
-| `demo-up` | `demo-preflight`, then: (1) `kind create cluster --name $(CLUSTER) --image $(KIND_NODE_IMAGE) --config deploy/kind/kind-config.yaml` and the registry steps (2.2; skipped if the cluster exists); (2) observability (2.6); (3) `kagent install` with the key from `~/.secrets/claude-api-key` (2.3, 2.4); (4) Gateway API CRDs, agentgateway, `kagent-edge` and its routes (2.5); (5) the RustFS secret copy, NetworkPolicy and EgressPolicy (2.7); (6) the owner JWT Secret if missing, `kagent-front`, the collab CRDs, RBAC, ConfigMap, proxy image build and push, the proxy Deployment and RemoteMCPServer (2.8); (7) ModelConfig, Harness, Agents and CRs for `PHASE` (2.9); (8) wait for every Deployment to be Available, for every demo Agent to be Ready (its golden snapshot built), and for the proxy's `/readyz`. |
+| `demo-up` | `demo-preflight`, then: (1) `kind create cluster --name $(CLUSTER) --image $(KIND_NODE_IMAGE) --config deploy/kind/kind-config.yaml` and the registry steps (2.2; skipped if the cluster exists); (2) observability (2.6); (3) `kagent install` with the key from `~/.secrets/claude-api-key` (2.3, 2.4), which re-supplies the key on every run, so Secret `kagent-anthropic` is never left at an old key; (4) Gateway API CRDs, agentgateway, `kagent-edge` and its routes (2.5); (5) the RustFS secret copy, Service `collab-rustfs`, NetworkPolicy and EgressPolicy (2.7); (6) the owner JWT Secret if missing, `kagent-front`, the collab CRDs, RBAC, ConfigMap, proxy image build and push, the proxy Deployment and RemoteMCPServer (2.8); (7) ModelConfig, Harness, Agents and CRs for `PHASE` (2.9); (8) wait for every Deployment to be Available, for every demo Agent to be Ready (its golden snapshot built), and for the proxy's `/readyz`. |
 | `demo-seed` | The steps in [architecture/object-store.md](architecture/object-store.md), "make demo-seed": tar each `demo/objects/<store>/<object>/` reproducibly; put the tarballs into ConfigMap `collab-demo-objects`; run Job `collab-demo-seed` (aws-cli image, label `collab.kagent.dev/rustfs-client: "true"`), which creates bucket `kagent-collab` if missing and uploads the `pr-context` objects to `s3://kagent-collab/objectstores/<ns>/<store>/<object>.tar.gz` with `--metadata sha256=<hex>`; apply the `ObjectStore` (`pr-context`, and `incident-reports`, which starts empty and is filled by specialist uploads) and `KVStore` manifests; render the KV seed entries into the proxy ConfigMap. Before phase 5 (objects) it seeds KV only. |
 | `demo-reset` | Clears demo state but keeps the cluster and the seeded objects. It calls `POST /v1/admin/kv/{ns}/{name}/clear` for each KVStore (a clear re-applies the seeds; [architecture/kv-store.md](architecture/kv-store.md)) and `POST /ui/api/demo/forget-sessions` (the visualizer's repo → session and responder caches). Both go over a short-lived port-forward to `kagent-collab:8090`. Live sessions are left to kagent's normal expiry. For a fully clean state, `kubectl rollout restart deploy/kagent-collab` drops every in-memory queue and channel instance. Target: under a minute. |
 | `demo-down` | `kind delete cluster --name kagent-collab-demo`, then deletes `KUBECONFIG_FILE` and stops the port-forward units. Leaves `kind-registry` and images alone, because other kind users on the host may share them. |
@@ -779,7 +790,7 @@ Phase 0 is foundations and spikes. From the owner's list, plus deployment-specif
 - **Trusted-proxy.** `kagent-front` and the proxy with one token: UI chat works, the sidebar lists proxy-created sessions, and the proxy reaches `/readyz` (2.4).
 - **agentgateway.** Path routing of writer Agents to the proxy (it can't route on the A2A body), and the Gateway's Service name (2.5).
 - **Telemetry.** Runtime OTLP through the egress gateway to `collab-collector`, and one coherent trace across proxy-delivered A2A (2.6).
-- **RustFS.** `collab-rustfs-ingress` admits the proxy and `atenet-egress`; a presigned GET downloads from inside a session, and `wget --post-file` to the proxy's claim URL uploads from inside a session (2.7).
+- **RustFS.** `collab-rustfs-ingress` admits the proxy and `atenet-egress`; a GET presigned against `collab-rustfs.ate-system.svc.cluster.local` downloads from inside a session (measured: it needs the FQDN and the portless Service), and a base64-encoded tarball posted with `wget --post-file` to the proxy's claim URL uploads from inside a session (2.7).
 - **gVisor.** It works on WSL2, and a session starts, quiesces and resumes. The same check runs on EC2 at the first stand-up.
 - **Reasoning.** `MAX_THINKING_TOKENS` takes effect in the Claude harness with Haiku (2.9).
 - **Capacity.** Measure peak memory and CPU with the method in 3.3; it updates 2.12 and picks the EC2 instance type.

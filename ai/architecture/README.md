@@ -51,7 +51,7 @@ It's not a secure demo: enforcement is advisory against a compromised session. C
                |                   +----------------------+-------------------------+
                | all TCP egress                           | presign, HeadObject
                v                                          v
-   Substrate egress gateway --- actor JWT ---> /mcp   RustFS rustfs.ate-system.svc:9000
+   Substrate egress gateway --- actor JWT ---> /mcp   RustFS via Service collab-rustfs.ate-system:80
                |                                          ^
                +------- presigned GET (busybox wget) -----+
 
@@ -64,7 +64,7 @@ It's not a secure demo: enforcement is advisory against a compromised session. C
 
 **1. An agent calls a collab tool** ([mcp-layer.md](mcp-layer.md)):
 
-1. The session runtime calls MCP `POST http://kagent-collab.kagent.svc:8090/mcp` with a placeholder `Authorization` header.
+1. The session runtime calls MCP `POST http://kagent-collab.kagent.svc.cluster.local:8090/mcp` with a placeholder `Authorization` header.
 2. The egress gateway swaps in an actor JWT with `aud: [kagent-collab, kagent-agent-info]`.
 3. The proxy verifies the JWT locally (the ported `actor_jwt.go`). It then calls `ResolveAgentIdentity` with that same token, which gives session, Agent and labels ([identity.md](identity.md)).
 4. The owning component reads the target object from the informer cache and asks policy ([policy.md](policy.md)). On allow, it acts.
@@ -87,7 +87,7 @@ It's not a secure demo: enforcement is advisory against a compromised session. C
 
 **5. KV**: `kv_*` → policy `read`/`write` on the KVStore → the in-memory store keyed by store UID ([kv-store.md](kv-store.md)).
 
-**6. Claim check**: `object_fetch` → policy `read` on the ObjectStore → the proxy presigns a RustFS GET (about 5 min) and returns `{url, ..., command}`; the session runs the busybox `command`, which downloads through egress (EgressPolicy `collab-rustfs`) into its data directory. `object_upload` → policy `write` → a single-use claim URL on the proxy and a `command` that packs the session's upload directory and posts it there with `wget --post-file`; the proxy streams it into RustFS ([object-store.md](object-store.md)).
+**6. Claim check**: `object_fetch` → policy `read` on the ObjectStore → the proxy presigns a RustFS GET (about 5 min) and returns `{url, ..., command}`; the session runs the busybox `command`, which downloads through egress (EgressPolicy `collab-rustfs`) into its data directory. `object_upload` → policy `write` → a single-use claim URL on the proxy and a `command` that packs the session's upload directory, base64-encodes it and posts it there with `wget --post-file`; the proxy decodes it and writes it into RustFS ([object-store.md](object-store.md)).
 
 **7. Visualizer**: the browser loads `/ui/`, then `GET /ui/api/snapshot` and SSE `/ui/api/events`. The proxy is the visualizer backend ([ui.md](ui.md) explains why). The live view is fed in-process by the proxy's own record of everything that passes through it: sends, replies, channel deliveries, queue changes, turn start and end, KV changes, claim checks and denials. Traces and logs are not an animation source; the UI only links to them in Grafana ([observability.md](observability.md)). The demo buttons are `POST /ui/api/demo/*`, and each one sends a real message.
 
@@ -104,7 +104,7 @@ It's not a secure demo: enforcement is advisory against a compromised session. C
 | `POST /ui/api/kv/{ns}/{name}/clear` = `POST /v1/admin/kv/{ns}/{name}/clear` | "Clear KV store" button; curl | [kv-store.md](kv-store.md) |
 | `GET /ui/api/kv/{ns}/{name}` = `GET /v1/kv/{ns}/{name}` | visualizer; curl | [kv-store.md](kv-store.md) |
 | `GET /ui/api/objects` = `GET /v1/objects` | visualizer; curl (fetched and uploaded objects) | [object-store.md](object-store.md) |
-| `POST /v1/claims/{token}` | agent sessions uploading with an upload claim check (raw body; the token authorizes, no actor JWT) | [object-store.md](object-store.md#object_upload) |
+| `POST /v1/claims/{token}` | agent sessions uploading with an upload claim check (base64 body; the token authorizes, no actor JWT) | [object-store.md](object-store.md#object_upload) |
 | `GET /healthz`, `GET /readyz` | kubelet | [identity.md](identity.md#readiness), [crds.md](crds.md) |
 
 Requests to `/ui/api/*` or `/v1/*` that carry an actor JWT are refused, as an accident guard against agents pressing demo buttons ([ui.md](ui.md)).

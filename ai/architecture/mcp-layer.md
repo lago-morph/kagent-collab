@@ -195,7 +195,7 @@ Dispatch: `objects.Service.Fetch(ctx, principal, storeRef, object)`. The fetch i
 | `store` | string | required; `ns/name` or `name` |
 | `object` | string | required; object name, same rules as seeded names |
 
-Result: `{url, expires_at, source_dir, max_bytes, command}`. `url` is a single-use claim URL on the proxy, valid for about 5 minutes (the upload claim check). `source_dir` is the upload directory `/data/workspace/upload/<store>/<object>/`, which the session fills before it runs `command`. `command` is one busybox shell line that packs `source_dir` and posts it with `wget -q --post-file=<file> -O- <url>`; the proxy streams it into RustFS.
+Result: `{url, expires_at, source_dir, max_bytes, command}`. `url` is a single-use claim URL on the proxy, valid for about 5 minutes (the upload claim check). `source_dir` is the upload directory `/data/workspace/upload/<store>/<object>/`, which the session fills before it runs `command`. `command` is one busybox shell line that packs `source_dir`, base64-encodes the tarball (busybox `wget --post-file` truncates binary at the first NUL byte) and posts it: `tar -czf f.tgz -C <dir> . && base64 f.tgz > f.b64 && wget -q --post-file=f.b64 --header='Content-Type: application/base64' -O- <claim-url>`. The proxy's claim endpoint base64-decodes the body, checks its size, computes its sha256 and writes it to RustFS ([object-store.md](object-store.md#object_upload)).
 
 Errors: `invalid_argument`, `not_found` (store), `permission_denied` (enforce, phase 6 (enforcement for object stores); no URL is minted), `unavailable` (RustFS), `internal`.
 

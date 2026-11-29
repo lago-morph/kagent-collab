@@ -15,7 +15,7 @@ Source facts are cited from kagent v1.0.1 (`/tmp/ref/kagent`) and Substrate v1.0
 ## Pipeline
 
 ```
- agent runtimes (Substrate actors, Claude harness)  --OTLP gRPC-->+
+ agent runtimes (Substrate actors, Claude harness)  --OTLP HTTP-->+
  kagent-controller                                   --OTLP gRPC-->|
  collab proxy (traces, logs, metrics)                --OTLP gRPC-->|    collab-collector     --OTLP-->  otel-lgtm
  agentgateway (traces, if its tracing works)         --OTLP gRPC-->|  (otelcol-contrib,                 Tempo / Loki / Prometheus
@@ -48,14 +48,16 @@ config:
     logs:    { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
   runtimeDefaults:
     telemetry:                    # every managed agent runtime
-      traces:  { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
-      metrics: { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+      # runs inside the sandbox: FQDN only (short names don't resolve there), OTLP over HTTP
+      traces:  { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/traces,  protocol: http/protobuf }
+      metrics: { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/metrics, protocol: http/protobuf }
       # content capture is left unset (off): no prompt or output text in spans
 ```
 
 Notes, all from `telemetry.md`:
 - An absent signal is disabled. The logs exporter on the runtime is harmless, but kagent's Go and Python logs are single-line JSON on stdout and are not bridged to OTLP. We collect them with `filelog`.
 - The endpoint must be a **DNS name**. Substrate v1.0.0 rejects literal IP allowlists (`docs/architecture/runtime-and-lifecycle.md`). The compiler adds the runtime's OTLP endpoint to its egress destinations.
+- The runtime endpoints must be the **FQDN** (`<svc>.<ns>.svc.cluster.local`), over OTLP HTTP (`:4318/v1/<signal>`, `http/protobuf`). Measured twice in phase 0: short Service names don't resolve inside the sandbox, and for OTLP the failure is **silent** (no spans, nothing in the egress logs) ([../spikes/README.md](../spikes/README.md)). The same rule applies to every URL a session uses: the RemoteMCPServer URL, the upload claim URL and the RustFS host ([object-store.md](object-store.md)). The controller and the proxy run outside the sandbox, so their short names work.
 - `OTEL_PROPAGATORS=tracecontext` is a runtime default. Baggage is not needed, so leave it off.
 - Keep SDK sampling parent-based AlwaysOn. The collector does no sampling: at demo volume we keep 100%.
 - The controller's own env overrides, if a spike needs them, go in `controller.env`. A runtime's go in `Harness.spec.env`, within Substrate's 32-variable budget.
@@ -67,6 +69,10 @@ What kagent then emits for a Claude harness turn (`telemetry.md` §"Who emits wh
   - `chat <model>`, with usage;
   - `execute_tool <tool>`, with `gen_ai.tool.name` (e.g. `a2a_send`) and `kagent.mcp.server.name`.
 - The native Claude Code process exports its own spans under its own `service.name`, with `kagent.genai.producer=runtime`. Its GenAI attributes duplicate the harness's. We do not strip them: we do not count tokens.
+
+Measured in phase 0 (trace continuity, after the FQDN fix): one trace id, taken from the caller's `traceparent`, holds the controller spans; the runtime's `invoke_agent echo-b`, `chat claude-haiku-4-5` and TaskStore calls (service `echo-b`, the Agent name); and Claude Code's own `claude_code.interaction` and `claude_code.llm_request` (service `claude-code`). The `chat` span's usage for a one-line answer was 21,695 input tokens (18,832 cache read, 2,853 cache write), 59 output and 53 reasoning tokens, so thinking is on and small with `MAX_THINKING_TOKENS=1024`.
+
+**Cost hint.** A trivial Claude-harness turn sends about 22k input tokens, mostly the cached Claude Code system prompt. At Haiku rates that is well under a cent per turn.
 
 ### Substrate
 
