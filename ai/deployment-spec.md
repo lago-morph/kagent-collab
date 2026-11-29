@@ -50,11 +50,10 @@ deploy/overlays/{laptop,ec2}/    kustomize: ClusterIP (laptop) vs NodePort (ec2)
 deploy/ec2/terraform/            Terraform module: main.tf, variables.tf, outputs.tf (section 3)
 deploy/ec2/bootstrap.sh          run by user-data on the instance
 hack/mint-demo-jwt.sh            writes Secret kagent-collab-identity
-.secrets/Claude-API-key          owner-provided, gitignored, never committed
 bin/                             repo-local kagent CLI, gitignored
 ```
 
-Add `.secrets/` and `bin/` to `.gitignore` before the key file appears.
+Add `bin/` to `.gitignore`. The model key lives outside the repo, at `~/.secrets/claude-api-key` (mode 600), so it can never be committed.
 
 ## 2. Laptop (WSL2 ai-sandbox host)
 
@@ -74,7 +73,7 @@ The owner installs and manages kind, kubectl and Docker through ai-sandbox. Sess
 | Existing clusters | no `kagent-collab-demo` owned by another session | `kind get clusters` |
 | Ports on 127.0.0.1 | 5001, 8082, 8090, 3000 free | `ss -ltn` |
 | Network | ghcr.io, cr.agentgateway.dev, raw.githubusercontent.com, github.com, Docker Hub, api.anthropic.com | first install |
-| Model key | `.secrets/Claude-API-key` exists, mode 600 | `test -s .secrets/Claude-API-key` |
+| Model key | `~/.secrets/claude-api-key` exists, mode 600 | `test -s ~/.secrets/claude-api-key` |
 | kagent source | a v1.0.1 checkout at `KAGENT_SRC` (default `/home/claude/src/kagent`) | `git -C $KAGENT_SRC describe --tags` prints `v1.0.1` |
 
 Notes:
@@ -189,7 +188,7 @@ Install. The key goes from the file into the environment of one process, never o
 
 ```bash
 export KUBECONFIG=$HOME/.kube/kagent-collab-demo.yaml
-ANTHROPIC_API_KEY="$(<.secrets/Claude-API-key)" \
+ANTHROPIC_API_KEY="$(<~/.secrets/claude-api-key)" \
   bin/kagent --config deploy/kind/kagent-cli.yaml install --provider Anthropic
 kubectl --context kind-kagent-collab-demo -n kagent get harness,workerpool,modelconfig
 ```
@@ -483,7 +482,7 @@ Variables:
 | Target | Does |
 | --- | --- |
 | `demo-preflight` | The checks in 2.1. |
-| `demo-up` | `demo-preflight`, then: (1) `kind create cluster --name $(CLUSTER) --image $(KIND_NODE_IMAGE) --config deploy/kind/kind-config.yaml` and the registry steps (2.2; skipped if the cluster exists); (2) observability (2.6); (3) `kagent install` with the key from `.secrets/Claude-API-key` (2.3, 2.4); (4) Gateway API CRDs, agentgateway, `kagent-edge` and its routes (2.5); (5) the RustFS secret copy, NetworkPolicy and EgressPolicy (2.7); (6) the owner JWT Secret if missing, `kagent-front`, the collab CRDs, RBAC, ConfigMap, proxy image build and push, the proxy Deployment and RemoteMCPServer (2.8); (7) ModelConfig, Harness, Agents and CRs for `PHASE` (2.9); (8) wait for every Deployment to be Available, for every demo Agent to be Ready (its golden snapshot built), and for the proxy's `/readyz`. |
+| `demo-up` | `demo-preflight`, then: (1) `kind create cluster --name $(CLUSTER) --image $(KIND_NODE_IMAGE) --config deploy/kind/kind-config.yaml` and the registry steps (2.2; skipped if the cluster exists); (2) observability (2.6); (3) `kagent install` with the key from `~/.secrets/claude-api-key` (2.3, 2.4); (4) Gateway API CRDs, agentgateway, `kagent-edge` and its routes (2.5); (5) the RustFS secret copy, NetworkPolicy and EgressPolicy (2.7); (6) the owner JWT Secret if missing, `kagent-front`, the collab CRDs, RBAC, ConfigMap, proxy image build and push, the proxy Deployment and RemoteMCPServer (2.8); (7) ModelConfig, Harness, Agents and CRs for `PHASE` (2.9); (8) wait for every Deployment to be Available, for every demo Agent to be Ready (its golden snapshot built), and for the proxy's `/readyz`. |
 | `demo-seed` | The steps in [architecture/object-store.md](architecture/object-store.md), "make demo-seed": tar each `demo/objects/<store>/<object>/` reproducibly; put the tarballs into ConfigMap `collab-demo-objects`; run Job `collab-demo-seed` (aws-cli image, label `collab.kagent.dev/rustfs-client: "true"`), which creates bucket `kagent-collab` if missing and uploads the `pr-context` objects to `s3://kagent-collab/objectstores/<ns>/<store>/<object>.tar.gz` with `--metadata sha256=<hex>`; apply the `ObjectStore` (`pr-context`, and `incident-reports`, which starts empty and is filled by specialist uploads) and `KVStore` manifests; render the KV seed entries into the proxy ConfigMap. Before phase 5 (objects) it seeds KV only. |
 | `demo-reset` | Clears demo state but keeps the cluster and the seeded objects. It calls `POST /v1/admin/kv/{ns}/{name}/clear` for each KVStore (a clear re-applies the seeds; [architecture/kv-store.md](architecture/kv-store.md)) and `POST /ui/api/demo/forget-sessions` (the visualizer's repo → session and responder caches). Both go over a short-lived port-forward to `kagent-collab:8090`. Live sessions are left to kagent's normal expiry. For a fully clean state, `kubectl rollout restart deploy/kagent-collab` drops every in-memory queue and channel instance. Target: under a minute. |
 | `demo-down` | `kind delete cluster --name kagent-collab-demo`, then deletes `KUBECONFIG_FILE` and stops the port-forward units. Leaves `kind-registry` and images alone, because other kind users on the host may share them. |
@@ -630,10 +629,10 @@ sudo -iu ubuntu git clone --branch "$REPO_REF" "$REPO_URL" /home/ubuntu/kagent-c
 cd /home/ubuntu/kagent-collab
 sudo -u ubuntu env USE_SUDO=false KAGENT_INSTALL_DIR=/home/ubuntu/kagent-collab/bin bash /home/ubuntu/kagent/scripts/get-kagent --version v1.0.1
 # model key: SSM SecureString -> the same file the laptop uses, mode 600
-install -d -o ubuntu -m 700 .secrets
+install -d -o ubuntu -m 700 /home/ubuntu/.secrets
 ( umask 077; aws ssm get-parameter --region "$AWS_REGION" --name "$KEY_PARAM" --with-decryption \
-    --query Parameter.Value --output text > .secrets/Claude-API-key )
-chown ubuntu .secrets/Claude-API-key
+    --query Parameter.Value --output text > /home/ubuntu/.secrets/claude-api-key )
+chown ubuntu /home/ubuntu/.secrets/claude-api-key
 sudo -iu ubuntu make -C /home/ubuntu/kagent-collab demo-up demo-seed DEMO_ENV=ec2 KAGENT_SRC=/home/ubuntu/kagent
 ```
 
@@ -703,12 +702,12 @@ One internet-facing ALB on one hostname, routed by path:
 ```bash
 export AWS_PROFILE=kagent-demo AWS_REGION=us-east-1
 aws ssm put-parameter --name /kagent-collab/anthropic-api-key --type SecureString \
-  --value file://.secrets/Claude-API-key --overwrite
+  --value "file://$HOME/.secrets/claude-api-key" --overwrite
 ```
 
 - The instance role may call `ssm:GetParameter` on that one parameter only.
 - The key never goes into user-data or Terraform state.
-- On the instance the key ends up where it does on the laptop: `.secrets/Claude-API-key`, then the Secret `kagent-anthropic`.
+- On the instance the key ends up where it does on the laptop: `~/.secrets/claude-api-key`, then the Secret `kagent-anthropic`.
 
 **Stand-up** (Terraform comes from the ai-sandbox host tooling; don't install it into the repo):
 

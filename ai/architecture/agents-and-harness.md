@@ -30,7 +30,7 @@ metadata: {name: collab-haiku, namespace: kagent}
 spec:
   provider: Anthropic
   model: claude-haiku-4-5
-  apiKeySecret: kagent-anthropic        # created from .secrets/Claude-API-key (deployment-spec.md)
+  apiKeySecret: kagent-anthropic        # created from ~/.secrets/claude-api-key (deployment-spec.md)
   apiKeySecretKey: ANTHROPIC_API_KEY
 ---
 apiVersion: api.kagent.dev/v1alpha3

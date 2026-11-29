@@ -62,7 +62,7 @@ Rules:
 
 - The cluster is the laptop kind cluster `kagent-collab-demo` from [deployment-spec.md](../deployment-spec.md): `kind create cluster --name kagent-collab-demo --image "$(ai-sandbox-kind-image)" --config deploy/kind/kind-config.yaml` (kind 0.33.0, Kubernetes 1.37.0), `kagent install`, agentgateway, otel-lgtm with collab-collector, the RustFS bucket and the proxy, followed by `make demo-seed`.
 - The tests run from the host against port-forwards: proxy `:8090`, controller `:8083`, Grafana/Tempo/Loki through the otel-lgtm Service.
-- The API key comes from `.secrets/Claude-API-key`. The test binary never prints it.
+- The API key comes from `~/.secrets/claude-api-key`. The test binary never prints it.
 - Every agent uses the Claude harness with Haiku at low reasoning, through the demo ModelConfig ([agents-and-harness.md](agents-and-harness.md)).
 - The test package is `test/e2e/phaseN/` with shared helpers in `test/e2e/e2ekit`:
   - proxy client (`/v1/*`, `/ui/api/*`, SSE);

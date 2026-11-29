@@ -63,7 +63,7 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
   - The session ID equals the A2A `contextId`.
 - **Tools.** Agent tools sit under `spec.template.inline.tools`.
 - **Harness and model.** Every demo agent uses the **Claude harness, Haiku, low reasoning**, through a ModelConfig, so this stays configurable. No ADK or Codex harness agents.
-- **API key.** `.secrets/Claude-API-key` on the sandbox; the owner adds it before implementation. It is capped at about $40, so a leak is low risk.
+- **API key.** `~/.secrets/claude-api-key` on the sandbox; the owner adds it before implementation. It is capped at about $40, so a leak is low risk.
 
 ## A2A between sessions
 
