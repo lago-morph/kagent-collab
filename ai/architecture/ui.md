@@ -27,7 +27,7 @@ Chrome ──same origin──> kagent-collab proxy :8090
 
 - The browser talks **only to its backend, the proxy**, on one origin. It never queries Tempo, Loki or Prometheus.
 - The visualizer is driven by the **proxy's own live event stream**. The view model lives in `internal/liveview`. Components (forwarder, task watcher, channels, KV, objects, policy, demo controls) call `liveview.Sink` in-process as things happen, and the SSE stream carries those events. The same facts are also logged and spanned for Grafana, but the live view never reads them back from telemetry. Traces are batched and not real time, so they never drive the animation ([observability.md](observability.md#live-view-data-flow)).
-- Message text, including reply text, comes only from the messages the proxy forwards. Reply text is what the task watcher read from kagent's `GetTask`. Content capture is off.
+- Message text, including reply text, comes only from the messages the proxy forwards. A reply carries the parts the task watcher read from kagent's `GetTask`, verbatim; the visualizer joins their text locally for display only ([a2a.md](a2a.md#reply-parts-and-display)). Content capture is off.
 - Everything browser-facing is under `/ui/`, because the EC2 ALB routes only `/ui` and `/ui/*` to the proxy ([deployment-spec.md](../deployment-spec.md)). The `/v1/*` paths are for curl and tests. `/ui/api/kv/...` and `/ui/api/objects` are the same handlers as `/v1/kv/...`, `/v1/admin/kv/.../clear` and `/v1/objects` ([kv-store.md](kv-store.md), [object-store.md](object-store.md)).
 - The proxy package that serves this is `internal/admin`, with the view model in `internal/liveview` ([README.md](README.md)).
 
@@ -167,7 +167,7 @@ interface Snapshot {
 
 `GET /ui/api/sessions/{id}/queue` returns the held messages for the inspector: `{sessionId, items: [{messageId, kind, from, preview, enqueuedAt, attempts, traceId}]}`. It reads the forwarder's queue directly ([a2a.md](a2a.md)).
 
-`GET /ui/api/messages/{id}` returns `{id, text, traceId}`: the full message text from the forwarder's own in-memory record, kept for the newest 2,000 messages. For a reply that is the text the task watcher read from `GetTask`. It returns `not_found` after that. Message text never comes from traces or logs.
+`GET /ui/api/messages/{id}` returns `{id, text, traceId}`: the full message text from the forwarder's own in-memory record, kept for the newest 2,000 messages. For a reply, `text` is the text parts the task watcher read from `GetTask`, joined in order for display only; the stored message keeps its parts unchanged ([a2a.md](a2a.md#reply-parts-and-display)). It returns `not_found` after that. Message text never comes from traces or logs.
 
 ### `GET /ui/api/events` (SSE)
 

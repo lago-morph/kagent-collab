@@ -33,8 +33,9 @@ It does **not** verify callers ([identity.md](identity.md)), decide access ([pol
 | **Busy signal (measured):** a send while the session runs a task is rejected **at once** with JSON-RPC error **`-32004` "resource conflict"**, reason `UNSUPPORTED_OPERATION`. It happens **before** dispatch, so a retry is safe. (In source the same code also covers an unsettled runtime and a session mid-lifecycle.) | `go/core/internal/database/session_tasks.go:49-60`; `interactions.go` `reserveDispatch`, `resolveSend`; phase-0 spike |
 | A retry with the **same message ID** is safe: an already-accepted message returns the existing task and is not run twice. | `session_tasks.go:39-47`; `interactions.go` `PrepareSend` |
 | `configuration.returnImmediately` makes the gateway return the task without waiting for the turn. | `go/core/internal/a2agateway/interactions.go:73` |
-| `GetTask` reads the task from the store. It does **not** wake or dial the actor, so polling is cheap. Measured: the state goes `TASK_STATE_SUBMITTED` → a terminal state. On a completed Claude-harness task **`status.message` is empty**, and the answer is in `artifacts[].parts[].text`, split into many small fragments. | `interactions.go:86-100` (`GetTask` → `store.GetSessionTask`); phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
-| Reply text: the concatenation, in order, of every text part of every artifact (`artifacts[].parts[].text`); if there is none, the text parts of `status.message`. | `go/core/internal/mcp/server.go:274-293` (`taskReply`); phase-0 spike |
+| `GetTask` reads the task from the store. It does **not** wake or dial the actor, so polling is cheap. Measured: the state goes `TASK_STATE_SUBMITTED` → a terminal state. On a completed Claude-harness task **`status.message` is empty**, and the answer is in `artifacts[].parts[].text`, split into many small parts. | `interactions.go:86-100` (`GetTask` → `store.GetSessionTask`); phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
+| The callee's output is in the task's `artifacts[].parts[]`; if the artifacts have no parts, in `status.message.parts[]`. kagent's own MCP `taskReply` concatenates this text into one string; the proxy does not (see [How replies work](#how-replies-work)). | `go/core/internal/mcp/server.go:274-293` (`taskReply`); phase-0 spike |
+| **Replies arrive as many parts, and this can't be turned off.** kagent's Claude driver always runs Claude Code with `--include-partial-messages` (and `--output-format stream-json`), and the runtime appends each streamed text delta as a new part on one text artifact. Measured: a three-sentence reply gave 1 artifact with **37 parts**. ModelConfig `stream: false` has no effect; the Claude compiler never reads `ModelConfig.stream`. | `go/harness/claude/internal/driver/process.go:112-116`; `go/harness/runtime/a2a/executor.go:477-484`; spike row "Why replies arrive fragmented" ([../spikes/README.md](../spikes/README.md)) |
 | The task has ended when it is terminal (`completed`, `failed`, `canceled`, `rejected`) or `input-required` / `auth-required` (kagent quiesces the session). | `a2agateway/interactions.go:323-329` |
 
 ## How replies work
@@ -43,15 +44,20 @@ It does **not** verify callers ([identity.md](identity.md)), decide access ([pol
 
 1. Every send the proxy makes sets `configuration.returnImmediately: true` and the header `A2A-Version: 1.0`. The response is the `Task`, in `TASK_STATE_SUBMITTED` (about 0.45 s, measured).
 2. The **task watcher** calls A2A `GetTask{id, historyLength: 1}` as the owner every `a2a.watch.pollInterval` (2 s), until the task has ended. This reads kagent's store only and never wakes the callee.
-3. When the task has ended, the proxy builds the reply text: all `artifacts[].parts[].text` fragments joined in order, with no separator added; if the artifacts have no text, the text parts of `status.message` (`ROLE_AGENT`); if neither has text, `(no text)`.
+3. When the task has ended, the proxy builds the reply's parts: its own caller envelope part first, then the task's artifact parts **verbatim**: every part of every artifact, in order, with the same content, and no concatenation, trimming or other change. If the artifacts have no parts, it uses the parts of `status.message` (`ROLE_AGENT`), also verbatim. If neither has any, the reply carries only the envelope part.
 4. It enqueues the reply into the **caller's** session queue as `kind=reply`, with `in_reply_to` = the `message_id` of the message the task answered. If the caller is busy, the reply waits in its queue like any other message.
 
 Rules:
+- **The proxy never alters the callee's output** (owner rule, confirmed 2026-11-29: never alter results from LLM calls). The envelope part in front is the only addition. A reply of 37 parts is delivered as 38 parts: the envelope, then the 37 unchanged.
 - Only `kind=send` and `kind=channel` messages earn a reply. A reply never earns a reply, so conversations can't bounce back and forth.
 - A channel delivery's reply goes to the writer session, with `in_reply_to` = the publish's `message_id` ([channels.md](channels.md)).
 - If the caller is **external** (a demo control or an agentgateway client), there is no caller session. The reply is recorded in the proxy and reported to the live view, and that is what the visualizer shows. In scenario A, the PR review in the reviews box is `pr-reviewer`'s automatic reply.
 - A caller that sent to several agents matches each reply by `in_reply_to`. `a2a_send` returns the `message_id` it will see there.
 - A specialist that doesn't handle a message replies "not processing this message". It is delivered like any reply, and the responder's prompt ignores it. The proxy has no special case for it ([agents-and-harness.md](agents-and-harness.md)).
+
+### Reply parts and display
+
+Consumers that need one string, for display or for assertions (the visualizer, tests), may join the text parts locally, in order and with no separator. That string is for display only: it never replaces or changes the message the proxy stored or delivered. [ui.md](ui.md) and [test-strategy.md](test-strategy.md) refer to this section.
 
 Push notifications are not used: `kagent install` can't set `push.allowHttp` and `push.allowPrivateNetworks`, which the proxy's cluster-internal URL would need. Push is the right core path; the spec lists inbound queues among the core changes.
 
@@ -126,7 +132,8 @@ type Message struct {
     Kind        Kind          // send | reply | channel
     From        Endpoint      // sender Agent and session; External for the entry
     To          Endpoint      // target Agent and session
-    Body        string        // text after the envelope line
+    Body        string        // send, channel: text after the envelope line
+    Parts       []a2a.Part    // kind=reply: the callee's parts, verbatim, after the envelope part
     InReplyTo   uuid.UUID     // kind=reply: the message this answers (the publish ID for channel replies)
     TaskID      string        // kind=reply: the callee's task
     ReplyTo     Endpoint      // where the reply goes: the sender, or the channel writer
@@ -142,7 +149,7 @@ The forwarder keeps every message it has handled (body included) in memory, newe
 
 ## Caller envelope
 
-The proxy prefixes every message it delivers with one line, then a blank line, then the body:
+The proxy prefixes every message it delivers with one line. On `send` and `channel`, the first text part is that line, then a blank line, then the body:
 
 ```
 [collab] from agent=<ns>/<name> session=<uuid> kind=<send|reply|channel> message=<message_id>[ channel=<ns>/<name>][ in_reply_to=<message_id> task=<task_id>]
@@ -154,8 +161,9 @@ The proxy prefixes every message it delivers with one line, then a blank line, t
 - `message=` is this message's `message_id`.
 - `channel=` appears only on `kind=channel`. The body is then the payload as compact JSON on one line.
 - `in_reply_to=` and `task=` appear only on `kind=reply`.
+- On a `reply`, the envelope line is a text part of its own, followed by the callee's parts, unchanged ([How replies work](#how-replies-work)).
 - The envelope is plain text in the A2A message's first text part. The same fields also go in the A2A message `metadata` under `collab.*`, for the optional kagent UI extension.
-- The proxy strips a leading `[collab]` line from the body before adding its own. This is cosmetic only; it is not a security control.
+- The proxy never alters model-written content. A `send` or `channel` body, and every reply part, is forwarded exactly as written, even if it already starts with a `[collab]` line. The proxy only adds its own envelope part in front. Spoofed envelope lines are a known, accepted gap (not a secure demo).
 
 ## Message kinds
 
@@ -304,10 +312,10 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - 25 items: no drop, and a warning at 21.
 
 `a2a/reply`
-- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with an empty `status.message` and the answer split across several `artifacts[].parts[].text` fragments, as the Claude harness does): the caller gets one `kind=reply` whose text is the fragments joined in order, `in_reply_to` = the send's `message_id`, and `task=` the task ID.
-- A completed task with no artifact text and a `ROLE_AGENT` `status.message`: the reply carries the `status.message` text.
+- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with an empty `status.message` and the answer split across several `artifacts[].parts[].text` parts, as the Claude harness does): the caller gets one `kind=reply` whose parts are the envelope part followed by the fake's artifact parts, byte for byte and in the same order and number (none joined or trimmed), `in_reply_to` = the send's `message_id`, and `task=` the task ID.
+- A completed task with no artifact parts and a `ROLE_AGENT` `status.message`: the reply carries the `status.message` parts, verbatim, after the envelope part.
 - A caller that sends to three Agents gets three replies, each with the right `in_reply_to`.
-- The callee ends `failed`: the reply carries whatever output the task has, or `(no text)`.
+- The callee ends `failed`: the reply carries whatever parts the task has, verbatim, or only the envelope part.
 - A reply never earns a reply: after the caller's reply-triggered turn ends, nothing goes back to the callee. Total messages: two.
 - The caller is busy when the reply is ready: the reply waits in the caller's queue and is delivered after its turn.
 - An external-entry send: the reply is recorded in the proxy and reported to the sink against the `message_id`; nothing is sent to any session.
@@ -332,6 +340,6 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - The reply's `a2a.enqueue` is a child of the callee's `a2a.watch`. All of it is one trace ID.
 
 `a2a/envelope`
-- The first line matches the documented grammar for all three kinds, with `channel=`, `in_reply_to=` and `task=` only where specified. A body starting with `[collab]` is stripped of that line. The metadata `collab.*` matches the line.
+- The first line matches the documented grammar for all three kinds, with `channel=`, `in_reply_to=` and `task=` only where specified. A `send` body or reply part that starts with `[collab]` is forwarded unchanged, after the proxy's own envelope part. The metadata `collab.*` matches the line.
 
 End-to-end acceptance for these contracts (real Haiku) is in phase 1 (A2A) of [test-strategy.md](test-strategy.md).

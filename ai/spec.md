@@ -330,6 +330,7 @@ The proxy stands in for a few small core changes. Adopting the model would need 
 - **Owner or policy for session lookup.** Today only the owner of a session can look it up. That becomes "the owner, or someone allowed by policy". The proxy's only shim today is listing all sessions for an Agent and matching on the ID.
 - **A controller-set caller identity** passed to the runtime, replacing the proxy's unsigned envelope line.
 - **Inbound A2A queues for sessions,** replacing the proxy's in-memory retry queue and its task polling for replies.
+- **A non-streaming mode for headless sessions, or coalescing text deltas into one part at turn end, in the Claude harness driver.** Today the driver always runs Claude Code with `--include-partial-messages`, so a reply arrives as dozens of parts and ModelConfig `stream: false` has no effect ([architecture/a2a.md](architecture/a2a.md#platform-facts-this-relies-on)). The proxy forwards the parts verbatim.
 - **A configurable golden-image startup timeout.** It is hard-coded at 30 s where kagent calls Substrate. It should be configurable through Substrate, with a health endpoint.
 
 ## 7. Discussion points for maintainers

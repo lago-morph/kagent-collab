@@ -310,7 +310,7 @@ The visualizer reads one state snapshot on load (`GET /ui/api/snapshot`), then o
 | --- | --- | --- |
 | Session cards and graph | Agents; sessions per Agent with full UUID, readable name, creator, parent and depth | proxy |
 | Session state | starting/working/idle/failed | proxy (created, delivery accepted, task watcher) |
-| Edges and activity rows | per message: time, kind (send, reply, channel), sender and target (Agent and session), `in_reply_to` for replies, channel and instance for publish and delivery, text preview and full text, trace ID | proxy (the messages it forwarded, including reply text it read from kagent's `GetTask`) |
+| Edges and activity rows | per message: time, kind (send, reply, channel), sender and target (Agent and session), `in_reply_to` for replies, channel and instance for publish and delivery, text preview and full text, trace ID | proxy (the messages it forwarded, including replies, whose parts it read from kagent's `GetTask` and forwards verbatim; the visualizer joins their text for display only) |
 | Queue badges | live count per session, retrying flag, held messages for the inspector | proxy |
 | Caches | repo -> session and responder -> session | proxy |
 | KV tables | key, value, last writer, time, per store; clears | proxy |

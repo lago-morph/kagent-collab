@@ -67,6 +67,8 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 
 ## A2A between sessions
 
+- **Never alter results from LLM calls.** The proxy forwards model-written content (send bodies, channel payloads, reply parts) verbatim: the same parts, order and content. The only addition is its own envelope part in front. Display layers may concatenate text for display only.
+
 - **Addressing uses kagent semantics, not SPIFFE:**
   - `agent` (namespace/name) is always required.
   - `session_id` is optional. Without it a new session is created; with it, the message continues that session, after checking the session belongs to `agent`.
