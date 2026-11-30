@@ -2,7 +2,7 @@
 # Runs the toolchain in pinned Docker images, so the host needs no Go, Node,
 # yarn or Playwright (plans/phase-0.md, owner decision 1).
 #
-#   hack/tool.sh [--docker] go <args>          go, in the Go image, in the repo root
+#   hack/tool.sh [--docker] [--kube] go <args>  go, in the Go image, in the repo root
 #   hack/tool.sh yarn <args>                   yarn 4.9.0 (corepack), in the Node image, in ui/
 #   hack/tool.sh playwright <cmd> <args>       any command, in the Playwright image, in ui/
 #   hack/tool.sh image go|node|playwright|runtime   print a pinned image
@@ -16,6 +16,8 @@
 #     demo port-forwards on 127.0.0.1;
 #   - keeps Go, corepack and yarn caches in ${XDG_CACHE_HOME:-~/.cache}/kagent-collab.
 # --docker also mounts the Docker socket, for testcontainers in contract tests.
+# --kube mounts the cluster's own kubeconfig file ($KUBECONFIG_FILE) read-only
+# as $KUBECONFIG and passes the E2E_* variables, for the e2e tier (hack/e2e.sh).
 set -euo pipefail
 
 # Pinned by tag and by the multi-arch index digest.
@@ -33,9 +35,12 @@ DOCKER_SOCK=/var/run/docker.sock
 
 die() { echo "tool.sh: $*" >&2; exit 2; }
 
-with_docker=0
-if [[ ${1:-} == --docker ]]; then with_docker=1; shift; fi
-[[ $# -ge 1 ]] || die "usage: hack/tool.sh [--docker] go|yarn|playwright|image|pull ..."
+with_docker=0 with_kube=0
+while [[ ${1:-} == --docker || ${1:-} == --kube ]]; do
+  case $1 in --docker) with_docker=1 ;; --kube) with_kube=1 ;; esac
+  shift
+done
+[[ $# -ge 1 ]] || die "usage: hack/tool.sh [--docker] [--kube] go|yarn|playwright|image|pull ..."
 cmd=$1; shift
 
 case $cmd in
@@ -68,6 +73,15 @@ if (( with_docker )); then
     -e DOCKER_HOST="unix://$DOCKER_SOCK"
     -e TESTCONTAINERS_HOST_OVERRIDE=localhost
     -e TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE="$DOCKER_SOCK")
+fi
+
+if (( with_kube )); then
+  : "${KUBECONFIG_FILE:?--kube: KUBECONFIG_FILE is not set}"
+  [[ -r $KUBECONFIG_FILE ]] || die "--kube: cannot read $KUBECONFIG_FILE"
+  args+=(-v "$KUBECONFIG_FILE:/kube/config:ro" -e KUBECONFIG=/kube/config)
+  for v in E2E_PHASE E2E_CLUSTER E2E_PROXY_URL E2E_EDGE_URL; do
+    [[ -n ${!v:-} ]] && args+=(-e "$v=${!v}")
+  done
 fi
 
 case $cmd in

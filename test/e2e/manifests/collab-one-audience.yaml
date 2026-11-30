@@ -1,0 +1,17 @@
+# RemoteMCPServer collab-one-audience: test only (glossary; plans/phase-0.md
+# P0/identity-one-audience). The same proxy URL as RemoteMCPServer collab, but
+# the actor JWT carries only the audience kagent-collab, not kagent-agent-info.
+# The proxy's verifier accepts it, but ResolveAgentIdentity must refuse it, so
+# every MCP request from echo-one-audience gets unauthenticated. Applied by the
+# e2e test and deleted after it; never part of make demo-up.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: collab-one-audience, namespace: kagent}
+spec:
+  description: Test only - the collab proxy with an actor JWT for kagent-collab alone.
+  protocol: STREAMABLE_HTTP
+  url: http://kagent-collab.kagent.svc.cluster.local:8090/mcp   # FQDN: short names don't resolve in the sandbox
+  timeout: 30s
+  actorJwt:
+    audiences: [kagent-collab]
+    expirationSeconds: 900
