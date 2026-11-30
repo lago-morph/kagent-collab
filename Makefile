@@ -17,7 +17,7 @@ PROXY_IMAGE ?= kagent-collab:$(GIT_SHA)
 
 export CLUSTER KUBECONFIG_FILE KIND_NODE_IMAGE MODEL_KEY_FILE PROXY_IMAGE PHASE
 
-.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed ui-e2e e2e acceptance
+.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed ui-e2e e2e acceptance demo-video
 
 help: ## list the targets
 	@grep -E '^[a-z0-9/-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -61,6 +61,11 @@ e2e: ## e2e tier: go test -tags e2e for phase $(PHASE) against $(CLUSTER), seria
 acceptance: ## e2e for phases 0..$(PHASE), then ui-e2e; the phase's acceptance gate
 	E2E_PHASES="$(shell seq 0 $(PHASE))" hack/e2e.sh
 	$(MAKE) ui-e2e PHASE=$(PHASE)
+
+# Playwright (pinned image) drives the live UIs and records 1280x720; a pinned
+# ffmpeg image burns in the subtitles. Writes ai/demos/phase-$(PHASE)/.
+demo-video: ui/node_modules/.yarn-state.yml ## record phase $(PHASE)'s subtitled demo video against $(CLUSTER)
+	PHASE=$(PHASE) hack/demo-video.sh
 
 proxy-image: ## build kagent-collab:<git-sha> with plain docker build
 	docker build \
