@@ -55,7 +55,7 @@ ui/src/api/               types.ts (the contracts below), client.ts (fetch + Eve
 ui/src/store/             store.ts (reducer + useSyncExternalStore), selectors.ts
 ui/src/components/        one folder per component below
 ui/src/theme/theme.ts
-ui/tests/                 Playwright component tests (mocked backend)
+ui/tests/                 component/ (Vitest + RTL + MSW), playwright/ (Playwright, mocked backend), shared fixtures
 internal/admin/uidist/    go:embed target, filled by `make ui`
 ```
 
@@ -274,6 +274,8 @@ Graph layout is deterministic and needs no layout library:
 - A reply to the visualizer is drawn to the controls panel (PR review) or the responder cache row (incident).
 
 ui-spec.md decides which panels show in which phase. The UI reads `snapshot.phase`.
+
+Links to the kagent UI (System view Agents, later the inspector) need no config: on EC2 the ALB serves the kagent UI at `/` on the same host as `/ui`, so the base is the page's origin; on the laptop, a page on `localhost:8090` (the `collab` port-forward) links to `localhost:8082` (the `ui` port-forward, deployment-spec 2.11). `ui/src/api/links.ts` (`kagentUiBase`) holds the rule. The footer health items link to Loki pod-log queries by namespace and pod-name prefix (`kagent-collab-`, `kagent-controller-`, `kagent-edge-`, and the `observability` namespace for telemetry).
 
 ## State handling
 
