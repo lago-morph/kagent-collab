@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["Agent", "Channel", "KVStore", "ObjectStore"],
+      "description": "Only list objects of this kind. Default: all kinds."
+    }
+  },
+  "additionalProperties": false
+}
