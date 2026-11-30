@@ -109,7 +109,7 @@ Besides the demo agents, phase 0 and 1 use two minimal kagent-harness Agents (Ha
 - `echo-a`: told to send its input to `echo-b` with `a2a_send`, then end its turn. When a reply arrives, it answers in one line and makes no tool calls.
 - `echo-b`: told to answer with one line of text. Its turn output is the automatic reply; it never calls `a2a_send`.
 
-They are in `test/e2e/manifests/`. They make A2A and queue tests depend on the model as little as possible.
+They are in `test/e2e/manifests/` (`echo.yaml`, prompts in `prompts/<agent>.p<n>.md`). They make A2A and queue tests depend on the model as little as possible. In phase 0 (foundations) they list only `collab_whoami` and `collab_list` (no `a2a_send` yet): told to call a tool, they call it once and answer with its result as one line of JSON; otherwise one short line.
 
 ## Playwright
 

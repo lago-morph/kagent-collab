@@ -4,18 +4,19 @@
 # step is idempotent, so re-running it on a live cluster converges.
 #
 #   hack/demo-up.sh            every step, in order
-#   hack/demo-up.sh <step>...  only the named steps (cluster observability kagent edge front)
+#   hack/demo-up.sh <step>...  only the named steps
+#                              (cluster observability kagent edge front proxy agents wait forward)
 #
-# Make runs demo-preflight and bin/kagent first. Steps 6 to 8 (the proxy, the
-# demo Agents, the final wait) arrive with T13 (kc-ef8.19); RustFS from phase 5
-# (objects).
+# Make runs demo-preflight and bin/kagent first. RustFS (step 5) arrives in
+# phase 5 (objects).
 #
 # Inputs (the Makefile exports them): CLUSTER, KUBECONFIG_FILE, KIND_NODE_IMAGE,
-# MODEL_KEY_FILE.
+# MODEL_KEY_FILE, PROXY_IMAGE (default kagent-collab:<git-sha>).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 : "${KIND_NODE_IMAGE:?KIND_NODE_IMAGE is not set}"
 : "${MODEL_KEY_FILE:?MODEL_KEY_FILE is not set}"
+PROXY_IMAGE=${PROXY_IMAGE:-kagent-collab:$(git -C "$ROOT" rev-parse --short=12 HEAD)}
 
 GATEWAY_API_VERSION=v1.6.3
 AGENTGATEWAY_VERSION=v1.7.0
@@ -105,7 +106,56 @@ step_front() {
   k -n kagent rollout status deployment/kagent-front --timeout=120s
 }
 
-ALL_STEPS=(cluster observability kagent edge front)
+# 6 (T13 part). The proxy (deployment-spec 2.8): image kagent-collab:<git-sha>
+# built with `make proxy-image` and put on the node with `kind load` (no
+# registry, owner decision 3), RBAC, ConfigMap kagent-collab (its checksum on
+# the pod template, so a config change restarts the proxy), Deployment, Service
+# and RemoteMCPServer collab. No RustFS wiring until phase 5 (objects).
+step_proxy() {
+  local dir=$ROOT/deploy/manifests/collab sum
+  log "proxy: build $PROXY_IMAGE, kind load, RBAC, config, Deployment, Service, RemoteMCPServer collab"
+  make -C "$ROOT" --no-print-directory proxy-image PROXY_IMAGE="$PROXY_IMAGE"
+  kind load docker-image "$PROXY_IMAGE" --name "$CLUSTER"
+  k apply -f "$dir/rbac.yaml"
+  k -n kagent create configmap kagent-collab \
+    --from-file=config.yaml="$dir/config/config.yaml" --dry-run=client -o yaml | k apply -f -
+  sum=$(sha256sum "$dir/config/config.yaml" | cut -c1-16)
+  sed -e "s|image: kagent-collab:unset|image: $PROXY_IMAGE|" \
+      -e "s|collab.kagent.dev/config-sha256: \"unset\"|collab.kagent.dev/config-sha256: \"$sum\"|" \
+      "$dir/proxy.yaml" | k apply -f -
+  k apply -f "$dir/remotemcpserver.yaml"
+  k -n kagent rollout status deployment/kagent-collab --timeout=180s
+}
+
+# 7. ModelConfig collab-haiku and the phase's Agents (deployment-spec 2.9). In
+# phase 0 these are the test Agents echo-a and echo-b, with their prompts in
+# ConfigMap collab-test-prompts.
+step_agents() {
+  log "agents: ModelConfig collab-haiku, prompts, echo-a and echo-b"
+  k apply -f "$ROOT/deploy/manifests/demo/modelconfig.yaml"
+  k -n kagent create configmap collab-test-prompts \
+    --from-file="$ROOT/test/e2e/manifests/prompts/" --dry-run=client -o yaml | k apply -f -
+  k apply -f "$ROOT/test/e2e/manifests/echo.yaml"
+}
+
+# 8. Wait: every Deployment Available, every demo Agent Ready (its golden
+# snapshot built), the proxy's /readyz 200 (through the API server's Service
+# proxy, so no pod or port-forward is needed). Not RemoteMCPServer tool
+# discovery: with actorJwt it is Accepted=True/DiscoveryDisabled for good.
+step_wait() {
+  log "wait: Deployments Available, Agents Ready, proxy /readyz"
+  k wait --for=condition=Available deployment --all --all-namespaces --timeout=300s
+  k -n kagent wait --for=condition=Ready agents.api.kagent.dev/echo-a agents.api.kagent.dev/echo-b --timeout=300s
+  k get --raw "/api/v1/namespaces/kagent/services/http:kagent-collab:http/proxy/readyz"
+}
+
+# 9. The port-forward units (deployment-spec 2.11), moved to this cluster, the
+# newest kagent-collab-p<n> (owner decision 13).
+step_forward() {
+  "$ROOT/hack/demo-forward.sh"
+}
+
+ALL_STEPS=(cluster observability kagent edge front proxy agents wait forward)
 steps=("$@")
 (( ${#steps[@]} )) || steps=("${ALL_STEPS[@]}")
 for s in "${steps[@]}"; do

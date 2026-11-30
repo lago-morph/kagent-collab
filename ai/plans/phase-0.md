@@ -118,7 +118,8 @@ So phase 1 (A2A) runs `make demo-up demo-seed PHASE=1`, then `make acceptance PH
 5. Gateway API CRDs v1.6.3, agentgateway v1.7.0, Gateway `kagent-edge`, HTTPRoutes, AgentgatewayPolicy `kagent-edge-tracing`;
 6. owner JWT Secret if missing, `kagent-front`, proxy RBAC, ConfigMap, image build and `kind load`, Deployment, Service, RemoteMCPServer `collab`;
 7. ModelConfig `collab-haiku` and the test Agents `echo-a`, `echo-b`;
-8. wait for every Deployment to be Available, every Agent `Ready=True`, and the proxy's `/readyz`.
+8. wait for every Deployment to be Available, every Agent `Ready=True`, and the proxy's `/readyz`;
+9. the port-forward units, moved to this cluster (`hack/demo-forward.sh`, the same as `make demo-forward`).
 
 ## 3. Task list
 

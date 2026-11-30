@@ -1,0 +1,15 @@
+# RemoteMCPServer collab (deployment-spec 2.8, agents-and-harness.md). With
+# actorJwt set, kagent never discovers its tools centrally: it reports
+# Accepted=True with reason DiscoveryDisabled, and each session lists the tools
+# at run time. kagent-agent-info is the audience ResolveAgentIdentity needs.
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: collab, namespace: kagent}
+spec:
+  description: Collaboration tools - A2A between sessions, channels, KV stores, object claim checks.
+  protocol: STREAMABLE_HTTP
+  url: http://kagent-collab.kagent.svc.cluster.local:8090/mcp   # FQDN: short names don't resolve in the sandbox
+  timeout: 30s
+  actorJwt:
+    audiences: [kagent-collab, kagent-agent-info]
+    expirationSeconds: 900

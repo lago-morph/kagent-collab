@@ -39,12 +39,13 @@ apiVersion: api.kagent.dev/v1alpha3
 kind: RemoteMCPServer
 metadata: {name: collab, namespace: kagent}
 spec:
-  description: Collaboration primitives - messaging other agent sessions, channels, shared KV, claim-check objects.
+  description: Collaboration tools - A2A between sessions, channels, KV stores, object claim checks.
   protocol: STREAMABLE_HTTP
   url: http://kagent-collab.kagent.svc.cluster.local:8090/mcp   # FQDN: called from inside the sandbox
   timeout: 30s
   actorJwt:
     audiences: [kagent-collab, kagent-agent-info]
+    expirationSeconds: 900
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: EgressPolicy
@@ -87,7 +88,7 @@ spec:
           tools: [<per agent, below>]
 ```
 
-- Prompts live in `demo/prompts/<name>.md` and are applied as ConfigMap `kagent/collab-prompts`. Where a prompt changes by phase, the phase's manifests pick a different key (`pr-reviewer.p1.md`, `pr-reviewer.p2.md`, `pr-reviewer.p5.md`), so each phase's e2e test runs a fixed prompt.
+- Prompts live in `demo/prompts/<name>.md` and are applied as ConfigMap `kagent/collab-prompts`. Where a prompt changes by phase, the phase's manifests pick a different key (`pr-reviewer.p1.md`, `pr-reviewer.p2.md`, `pr-reviewer.p5.md`), so each phase's e2e test runs a fixed prompt. The test Agents `echo-a` and `echo-b` follow the same pattern with their own files and ConfigMap: `test/e2e/manifests/prompts/<agent>.p<n>.md` in ConfigMap `kagent/collab-test-prompts` (phase 0: `echo-a.p0.md`, `echo-b.p0.md`; `make demo-up` writes it).
 - The `tools` list really limits which collab tools the model sees: the kagent harness passes it as the toolset filter and filters `tools/list` (`adkconfig/mcp.go:13-50`, `go/adk/pkg/mcp/discovery.go:116-158`). It is a usability filter, not a security boundary; policy is. The model also sees the kagent harness built-ins (`bash`, `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file`; `ask_user` is disabled), which `tools` does not filter.
 - Changing a prompt changes the Agent's template, so kagent builds a new golden snapshot. Existing sessions keep the old prompt; demo runs start from `make demo-reset`.
 - Never recreate an Agent under the same name during a run (Substrate egress caches actor JWTs by actor name, substrate#2208).
