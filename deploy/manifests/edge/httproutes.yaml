@@ -1,0 +1,28 @@
+# Gateway API precedence picks the longest matching prefix, so the writer paths
+# go to the proxy and everything else under /agents/ to the controller
+# (deployment-spec 2.5). agentgateway can't route on the A2A body, so all
+# writer-Agent traffic goes to the proxy's external entry by path.
+#
+# Writer Agents (channel writers, and the PR reviewer for its per-session queue) go to the proxy.
+# Until Service kagent-collab exists (T13), this route reports ResolvedRefs=False.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: collab-writers, namespace: kagent}
+spec:
+  parentRefs: [{name: kagent-edge}]
+  rules:
+  - matches:
+    - path: {type: PathPrefix, value: /agents/kagent/platform-incident-responder}
+    - path: {type: PathPrefix, value: /agents/kagent/edge-incident-responder}
+    - path: {type: PathPrefix, value: /agents/kagent/pr-reviewer}
+    backendRefs: [{name: kagent-collab, port: 8090}]
+---
+# Everything else goes to the controller.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: kagent-a2a, namespace: kagent}
+spec:
+  parentRefs: [{name: kagent-edge}]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: /agents/}}]
+    backendRefs: [{name: kagent-controller, port: 8083}]

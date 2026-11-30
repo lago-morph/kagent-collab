@@ -98,10 +98,10 @@ The `collab-collector` DaemonSet does this:
 - It mounts the kind node's `/var/log/pods` read-only (hostPath). kind nodes have the normal kubelet layout.
 - `filelog` receiver with `include: [/var/log/pods/*/*/*.log]`. It excludes its own pod, to avoid a loop. `start_at: end` applies on first start.
 - The `container` operator parses CRI lines and sets `k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name` and `k8s.pod.uid` from the path.
-- A `json_parser` runs when the body starts with `{`. It then:
-  - moves `trace_id`/`span_id`/`trace_flags` onto the record's trace context (`trace_parser`), so kagent, Substrate and proxy lines join their traces;
-  - lifts `labels."ate.*"` to attributes;
-  - maps `level` to severity.
+- A `json_parser` runs when the body starts with `{`, into the record's attributes. Then:
+  - `trace_parser` moves `trace_id`/`span_id`/`trace_flags` onto the record's trace context, so kagent, Substrate and proxy lines join their traces (the key names kagent's `go/pkg/logging` and Substrate write; the proxy uses the same);
+  - `severity_parser` maps `level` to severity;
+  - the processor `transform/lift_ate_labels` lifts the keys of the `labels` map (Substrate's `ate.*`) to attributes and drops the map.
 - `k8sattributes` adds labels. It associates by `k8s.pod.uid` only, as kagent's reference collector does (`telemetry.md` §"Reference collector"). A runtime runs inside a Substrate worker pod, so a connection IP would name the worker.
 - `resource/service_name` sets `service.name` from the container name when no `service.name` is present.
 - Export goes to `otel-lgtm` over OTLP. Loki's native OTLP ingest indexes `service.name`, `k8s.namespace.name`, `k8s.pod.name` and `k8s.container.name` as labels, so `{k8s_namespace_name="kagent"}` works in Grafana.
@@ -112,7 +112,7 @@ The `collab-collector` DaemonSet does this:
 | --- | --- | --- | --- |
 | `traces` | otlp | memory_limiter, `transform/drop_tool_payloads`, batch (200 ms) | `otlp/otel-lgtm` |
 | `metrics` | otlp | memory_limiter, batch | `otlp/otel-lgtm` |
-| `logs` | otlp, filelog | memory_limiter, container/json parsing, k8sattributes, batch (200 ms) | `otlp/otel-lgtm` |
+| `logs` | otlp, filelog (container, json, trace and severity parsing) | memory_limiter, `transform/lift_ate_labels`, k8sattributes, `resource/service_name`, batch (200 ms) | `otlp/otel-lgtm` |
 
 `transform/drop_tool_payloads` follows kagent's reference `transform/genai_content` (`examples/observability/collector-values.yaml`), cut down to the keys the Go ADK writes with capture off:
 

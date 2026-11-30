@@ -1,0 +1,8 @@
+# kagent CLI config for `bin/kagent --config deploy/kind/kagent-cli.yaml install`
+# (deployment-spec 2.3). Paths are relative to this file. Our values file is
+# applied after the CLI's own inline values, so it wins (except over the CLI's
+# --set values: providers.default and the Postgres client certificate).
+install:
+  defaultModelProvider: Anthropic
+  kagent:
+    valuesFiles: [kagent-values.yaml]

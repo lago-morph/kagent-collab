@@ -122,7 +122,7 @@ The kagent harness also gives every session its own built-in tools, which are no
 | --- | --- |
 | `kagent-collab` (ns `kagent`) | Proxy Deployment and Service: 8090 HTTP. No OTLP receiver |
 | `kagent-controller.kagent:8083` | kagent controller, gRPC (h2c) and HTTP. 8080 is the UI |
-| `kagent-front` | nginx trusted-proxy front for the kagent UI and `/ui`. Injects the shared JWT. Not a login |
+| `kagent-front` | nginx trusted-proxy front for the kagent UI (`kagent-ui:8080`). Injects the shared JWT. Not a login. `/ui` is served by the proxy itself, not through the front |
 | Secret `kagent-collab-identity` | Key `token`: the shared unsigned owner JWT, used by `kagent-front` and the proxy |
 | Gateway `kagent-edge` | agentgateway front door for external A2A (:8080) |
 | AgentgatewayPolicy `kagent-edge-tracing` | Turns on agentgateway's tracing for Gateway `kagent-edge` (`spec.frontend.tracing`), exporting OTLP to `collab-collector` by FQDN. From phase 0; its spans are required in the phase-0 trace check |
@@ -138,9 +138,9 @@ The kagent harness also gives every session its own built-in tools, which are no
 | busy signal | JSON-RPC error `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once when the target session is running a task. The queue's only retry signal |
 | Secret `collab-rustfs-credentials` | RustFS credentials for the proxy and the seed Job |
 | Job `collab-demo-seed`, ConfigMap `collab-demo-objects` | `make demo-seed` object seeding |
-| `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans |
+| `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans; `transform/lift_ate_labels` lifts Substrate's `labels."ate.*"` on pod-log lines to attributes. Config in `deploy/manifests/observability/collector/config.yaml` |
 | `otel-lgtm` (ns `observability`) | Grafana all-in-one: Tempo, Loki, Prometheus, Grafana |
-| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; the old name `kagent-collab-demo` is retired ([plans/phase-0.md](plans/phase-0.md) §9). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
+| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; the old name `kagent-collab-demo` is retired ([plans/phase-0.md](plans/phase-0.md) §9). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward`, `demo-status`, `demo-smoke`, `bin/kagent` |
 
 ## Telemetry names
 

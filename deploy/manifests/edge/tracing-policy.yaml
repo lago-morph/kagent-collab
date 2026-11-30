@@ -1,0 +1,20 @@
+# agentgateway tracing (owner decision 10, required from phase 0 (foundations)).
+# Fields from agentgateway v1.7.0 controller/api/v1alpha1/agentgateway/
+# agentgateway_policy_types.go (type Tracing) and examples/datadog/kubernetes/gateway.yaml.
+# OTLP gRPC to collab-collector by FQDN (a url needs no ReferenceGrant; url and
+# backendRef are mutually exclusive). Measured in phase 0 (kc-ef8.18): gRPC on
+# :4317 works, so the HTTP variant (:4318, path /v1/traces) is not used.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata: {name: kagent-edge-tracing, namespace: kagent}
+spec:
+  targetRefs:
+  - {group: gateway.networking.k8s.io, kind: Gateway, name: kagent-edge}
+  frontend:
+    tracing:
+      url: http://collab-collector.observability.svc.cluster.local:4317
+      protocol: GRPC
+      randomSampling: "true"         # start a trace when the request has no traceparent
+      # clientSampling is unset: 100%, so an incoming sampled traceparent is always continued
+      resources:
+      - {name: service.name, expression: '"agentgateway"'}
