@@ -83,7 +83,7 @@ Substrate's `otel.*` values (`charts/substrate/values.yaml`) are left as `kagent
 ### The proxy's own telemetry
 
 - Go OTel SDK. Resource: `service.name=kagent-collab`, `service.namespace=kagent`, `service.version`.
-- Exports traces, logs (OTLP log records, through an `slog` bridge) and metrics to `collab-collector:4317`. It **also** writes the same logs as JSON to stdout, so `kubectl logs` works when the collector is down.
+- Exports traces, logs (OTLP log records, through an `slog` bridge) and metrics to `collab-collector:4317` (config `telemetry.otlpEndpoint`, OTLP gRPC without TLS). It **also** writes the same logs as JSON to stdout, so `kubectl logs` works when the collector is down.
 - Batch span processor delay is 200 ms and the metric export interval is 5 s.
 - The live view does **not** read telemetry. Components hand their facts to `internal/liveview` directly, through `liveview.Sink` (see [Live view](#live-view-data-flow)). The spans and logs exist for Grafana.
 - The proxy's MCP server (`/mcp`) and A2A front (`/agents/{ns}/{name}`) use `otelhttp`. Its gRPC client to the controller uses `otelgrpc`. Both inject and extract W3C `traceparent`.

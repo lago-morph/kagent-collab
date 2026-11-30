@@ -117,6 +117,7 @@ Module `kagent-collab/proxy` (Go, controller-runtime, go-sdk MCP v1.8.0 as kagen
 cmd/collab-proxy/        main: config, manager, HTTP server :8090
 api/v1alpha1/            Channel, KVStore, ObjectStore Go types (crds.md); generated CRDs -> deploy/crds/
 internal/config/         proxy config file (modes, limits, owner, identity, a2a.*)
+internal/readiness/      the /readyz gate: inputs register, report done once, readiness never flips back
 internal/authn/          verifier ported from kagent go/core/internal/substrate/actor_jwt.go
 internal/identity/       Resolver, Directory (ResolveAgentIdentity, LookupSession), OwnerAuth, caches
 internal/policy/         pure engine: annotation parser, matcher, Decide, Verbs
