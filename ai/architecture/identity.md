@@ -57,6 +57,13 @@ type Verifier interface {
     Verify(ctx context.Context, rawToken string) (ActorIdentity, error)
 }
 func (a ActorIdentity) SessionID() (string, error) // ported as is
+func NewActorJWTVerifier(ctx context.Context, issuer, caFile, audience string, leeway time.Duration) (*ActorJWTVerifier, error)
+
+// Header handling and the whole local check. Every failure is a *CredentialError:
+// Error() is the fixed "invalid actor credential", errors.Is(err, ErrInvalidCredential)
+// holds, and Cause() (for fault logs) never contains the token.
+func BearerToken(authz []string) (string, error)
+func Authenticate(ctx context.Context, v Verifier, authz []string) (id ActorIdentity, sessionID, token string, err error)
 
 // internal/identity
 type AgentRef struct{ Namespace, Name string }
