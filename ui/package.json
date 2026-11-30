@@ -1,0 +1,19 @@
+{
+  "name": "kagent-collab-ui",
+  "private": true,
+  "type": "module",
+  "packageManager": "yarn@4.9.0",
+  "engines": {
+    "node": ">=24.13"
+  },
+  "scripts": {
+    "build": "node -e \"require('fs').mkdirSync('dist',{recursive:true});require('fs').writeFileSync('dist/index.html','<!doctype html><title>kagent-collab</title>placeholder until T11\\n')\"",
+    "test:unit": "vitest run src",
+    "test:component": "vitest run tests/component --passWithNoTests"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}
