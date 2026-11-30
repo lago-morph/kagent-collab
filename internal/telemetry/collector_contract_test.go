@@ -279,10 +279,10 @@ service:
 	require.Equal(t, http.StatusOK, resp.StatusCode, "OTLP/HTTP span accepted")
 
 	type found struct {
-		span                 bool
-		spanAttrs            attrs
-		jsonRec, plainRec    *logRecord
-		lgtmRec, ownRec      *logRecord
+		span              bool
+		spanAttrs         attrs
+		jsonRec, plainRec *logRecord
+		lgtmRec, ownRec   *logRecord
 	}
 	look := func() found {
 		var f found
