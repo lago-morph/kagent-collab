@@ -72,7 +72,8 @@ func run(configPath, addr string) error {
 	// its routes on mux before Seal.
 
 	// T7: the controller-runtime manager (Agent informer) and the policy
-	// engine. A manager failure stops the proxy; there is no restart loop.
+	// engine. A manager failure ends run with that error (non-zero exit);
+	// there is no restart loop.
 	restCfg, err := ctrl.GetConfig()
 	if err != nil {
 		return fmt.Errorf("kubernetes config: %w", err)
@@ -85,31 +86,39 @@ func run(configPath, addr string) error {
 	if err != nil {
 		return err
 	}
-	_ = engine // T8 hands it, with recon.Cache(), to the MCP layer.
+	_ = engine                     // T8 hands it, with recon.Cache(), to the MCP layer.
+	compErr := make(chan error, 1) // the first component failure ends run with it
 	go func() {
 		if err := recon.Start(ctx); err != nil {
-			slog.Error("reconciler stopped; shutting down", "error", err)
-			stop()
+			compErr <- err
 		}
 	}()
 
 	gate.Seal()
 
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("collab-proxy listening", "addr", addr, "phase", cfg.Phase, "version", telemetry.Version,
 		"otlp_endpoint", cfg.Telemetry.OTLPEndpoint, "controller_addr", cfg.Kagent.ControllerAddr)
+	return serve(ctx, srv, compErr)
+}
 
+// serve runs srv until ctx ends (nil), the server fails, or a component
+// reports a failure on compErr; then it shuts srv down and returns that error.
+func serve(ctx context.Context, srv *http.Server, compErr <-chan error) error {
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	var failed error
 	select {
 	case err := <-errc:
 		return err
+	case failed = <-compErr:
+		slog.Error("component failed; shutting down", "error", failed)
 	case <-ctx.Done():
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+		return errors.Join(failed, err)
 	}
-	return nil
+	return failed
 }
