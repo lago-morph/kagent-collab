@@ -18,8 +18,10 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"kagent-collab/proxy/internal/admin"
 	"kagent-collab/proxy/internal/config"
 	"kagent-collab/proxy/internal/identity"
+	"kagent-collab/proxy/internal/liveview"
 	"kagent-collab/proxy/internal/mcp"
 	"kagent-collab/proxy/internal/policy"
 	"kagent-collab/proxy/internal/readiness"
@@ -99,6 +101,14 @@ func run(configPath, addr string) error {
 		return err
 	}
 	mux.Handle(mcp.Path, mcpServer)
+
+	// T9: the live view (T10's forwarder and task watcher get view as their
+	// liveview.Sink) and /ui, /ui/api. The health controller check is the
+	// owner's ListSessions{limit: 1} through identity's kagent client.
+	view := liveview.New(liveview.Options{})
+	health := admin.NewHealth(admin.HealthOptions{Epoch: view.Epoch(), GrafanaBaseURL: cfg.GrafanaBaseURL, Controller: ident.Kagent})
+	go health.Run(ctx)
+	admin.Register(mux, admin.Options{View: view, Cache: recon.Cache(), Config: cfg, Health: health})
 	compErr := make(chan error, 1) // the first component failure ends run with it
 	go func() {
 		if err := recon.Start(ctx); err != nil {
@@ -108,7 +118,8 @@ func run(configPath, addr string) error {
 
 	gate.Seal()
 
-	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	// The actor-JWT accident guard covers /ui/api/* and /v1/* (ui.md).
+	srv := &http.Server{Addr: addr, Handler: admin.Guard(cfg.Identity.Issuer, mux), ReadHeaderTimeout: 10 * time.Second}
 	slog.Info("collab-proxy listening", "addr", addr, "phase", cfg.Phase, "version", telemetry.Version,
 		"otlp_endpoint", cfg.Telemetry.OTLPEndpoint, "controller_addr", cfg.Kagent.ControllerAddr)
 	return serve(ctx, srv, compErr)

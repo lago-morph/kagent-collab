@@ -1,0 +1,13 @@
+{
+  "id": "0123456789abcdef.3",
+  "event": "turn",
+  "data": {
+    "session": "3f2a9c1e-0b7d-4e2a-9f10-6c1d2e3f4a5b",
+    "taskId": "task-0001",
+    "messageId": "msg-0000",
+    "state": "TASK_STATE_COMPLETED",
+    "start": "2026-11-30T17:04:11.123Z",
+    "end": "2026-11-30T17:04:14.456Z",
+    "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+  }
+}

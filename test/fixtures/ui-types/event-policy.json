@@ -1,0 +1,10 @@
+{
+  "id": "0123456789abcdef.9",
+  "event": "policy",
+  "data": {
+    "a2a": "enforce",
+    "channel": "enforce",
+    "kv": "enforce",
+    "object": "open"
+  }
+}

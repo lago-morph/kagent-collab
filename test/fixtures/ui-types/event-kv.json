@@ -1,0 +1,29 @@
+{
+  "id": "0123456789abcdef.4",
+  "event": "kv",
+  "data": {
+    "store": "kagent/pr-tips",
+    "revision": 3,
+    "entries": [
+      {
+        "key": "seed-style",
+        "value": "Prefer small PRs.",
+        "version": 1,
+        "updatedBy": null,
+        "updatedAt": "2026-11-30T17:04:11.123Z",
+        "traceId": ""
+      },
+      {
+        "key": "3f2a9c1e-tip",
+        "value": "Check error wrapping.",
+        "version": 2,
+        "updatedBy": {
+          "agent": "kagent/pr-reviewer",
+          "sessionId": "3f2a9c1e-0b7d-4e2a-9f10-6c1d2e3f4a5b"
+        },
+        "updatedAt": "2026-11-30T17:04:14.456Z",
+        "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+      }
+    ]
+  }
+}

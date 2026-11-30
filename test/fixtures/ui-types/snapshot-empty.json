@@ -1,0 +1,47 @@
+{
+  "epoch": "0123456789abcdef",
+  "seq": 0,
+  "phase": 0,
+  "policy": {
+    "a2a": "open",
+    "channel": "open",
+    "kv": "open",
+    "object": "open"
+  },
+  "catalog": {
+    "agents": [],
+    "channels": [],
+    "kvStores": [],
+    "objectStores": []
+  },
+  "scenarios": {
+    "pr": {
+      "agent": "",
+      "repos": []
+    },
+    "incident": {
+      "alerts": []
+    }
+  },
+  "sessions": [],
+  "edges": [],
+  "turns": [],
+  "kv": [],
+  "objects": [],
+  "reviews": [],
+  "denials": [],
+  "caches": {
+    "repos": {
+      "A": null,
+      "B": null
+    },
+    "responders": {}
+  },
+  "warnings": [],
+  "rules": [],
+  "recentTraces": [],
+  "build": {
+    "proxy": "1a2b3c4d",
+    "kagent": "v1.0.1"
+  }
+}
