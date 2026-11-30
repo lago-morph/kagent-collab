@@ -15,9 +15,9 @@ TOOL := hack/tool.sh
 GIT_SHA := $(shell git rev-parse --short=12 HEAD)
 PROXY_IMAGE ?= kagent-collab:$(GIT_SHA)
 
-export CLUSTER KUBECONFIG_FILE KIND_NODE_IMAGE MODEL_KEY_FILE
+export CLUSTER KUBECONFIG_FILE KIND_NODE_IMAGE MODEL_KEY_FILE PROXY_IMAGE PHASE
 
-.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke
+.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed
 
 help: ## list the targets
 	@grep -E '^[a-z/-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -50,6 +50,7 @@ proxy-image: ## build kagent-collab:<git-sha> with plain docker build
 	  --build-arg NODE_IMAGE=$$($(TOOL) image node) \
 	  --build-arg GO_IMAGE=$$($(TOOL) image go) \
 	  --build-arg RUNTIME_IMAGE=$$($(TOOL) image runtime) \
+	  --build-arg VERSION=$(GIT_SHA) \
 	  -t $(PROXY_IMAGE) .
 
 demo-preflight: ## host checks of deployment-spec 2.1; never fixes anything
@@ -59,13 +60,25 @@ demo-preflight: ## host checks of deployment-spec 2.1; never fixes anything
 bin/kagent: ## download the kagent CLI v1.0.1 into bin/ and verify its pinned SHA-256
 	hack/get-kagent.sh
 
-demo-up: ## build kind cluster $(CLUSTER) from nothing (or converge it); PHASE=n
+demo-up: ## build kind cluster $(CLUSTER) from nothing (or converge it), proxy and test Agents included; PHASE=n
 	hack/get-kagent.sh
 	hack/preflight.sh
 	hack/demo-up.sh
 
-demo-down: ## delete kind cluster $(CLUSTER) and its kubeconfig file, nothing else
+demo-down: ## delete kind cluster $(CLUSTER), its kubeconfig file, and the port-forward units if they point at it
 	hack/demo-down.sh
 
-demo-smoke: ## deploy smoke checks on $(CLUSTER) (T12: cluster, observability, kagent, edge, front)
+demo-smoke: ## deploy smoke checks on $(CLUSTER) (cluster, observability, kagent, edge, front, proxy, test Agents)
 	hack/demo-smoke.sh
+
+demo-forward: ## install and (re)start the port-forward units (localhost 8082, 8090, 3000, 8088), pointed at $(CLUSTER)
+	hack/demo-forward.sh
+
+demo-status: ## pods that are not Ready, proxy /readyz, port-forward units and the URLs
+	hack/demo-status.sh
+
+demo-reset: ## clear demo state, keep the cluster (phase 0: nothing to clear yet)
+	@echo "demo-reset: phase $(PHASE) has no demo state to clear yet (KV stores arrive in phase 2, the visualizer caches in phase 1)"
+
+demo-seed: ## seed the demo objects and KV entries (phase 0: nothing to seed)
+	@echo "demo-seed: phase $(PHASE) has nothing to seed (KV seeds arrive in phase 2, objects in phase 5)"

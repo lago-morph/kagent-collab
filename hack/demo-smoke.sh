@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make demo-smoke: the deploy smoke checks of T12 (plans/phase-0.md, kc-ef8.18)
+# make demo-smoke: the deploy smoke checks of T12 and T13 (plans/phase-0.md, kc-ef8.18, kc-ef8.19)
 # on kagent-collab-p<n>, after `make demo-up`. Runs every check, prints each, and
 # exits 1 if any failed. In-cluster requests run from one short-lived curl pod
 # (deleted on exit), so no port-forward is needed. The owner JWT is never printed.
@@ -135,6 +135,81 @@ loki() {
   echo "$n line(s) for {k8s_namespace_name=\"kagent\"} (filelog)"
 }
 check loki-pod-logs "" loki
+
+# --- proxy and test Agents (T13)
+# Every repo manifest passes server-side validation against the live CRDs.
+dry_run() {
+  local f files=(
+    deploy/manifests/collab/kagent-front.yaml deploy/manifests/collab/rbac.yaml
+    deploy/manifests/collab/proxy.yaml deploy/manifests/collab/remotemcpserver.yaml
+    deploy/manifests/demo/modelconfig.yaml test/e2e/manifests/echo.yaml
+    deploy/manifests/edge/gateway.yaml deploy/manifests/edge/httproutes.yaml deploy/manifests/edge/tracing-policy.yaml
+    deploy/manifests/observability/namespace.yaml deploy/manifests/observability/otel-lgtm.yaml
+    deploy/manifests/observability/collab-collector.yaml
+  )
+  for f in "${files[@]}"; do k apply --dry-run=server -f "$ROOT/$f" >/dev/null || { echo "$f"; return 1; }; done
+  echo "${#files[@]} files pass kubectl apply --dry-run=server"
+}
+check manifests-dry-run "" dry_run
+
+# /readyz 200 means the JWKS loaded through the ClusterTrustBundle, the
+# trusted-proxy owner probe passed and the Agent informer synced.
+check proxy-readyz "" in_pod curl -fsS --max-time 5 http://kagent-collab.kagent.svc.cluster.local:8090/readyz
+
+agents_ready() {
+  local a j bad=()
+  for a in echo-a echo-b; do
+    j=$(k -n kagent get agents.api.kagent.dev "$a" -o json) || return 1
+    jq -e '([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length > 0)
+           and .spec.harnessRef.name == "kagent-default"
+           and .spec.template.inline.modelConfig.name == "collab-haiku"
+           and (.spec.template.inline.tools[0].mcp.server.name == "collab")
+           and (.spec.template.inline.tools[0].mcp.tools | sort == ["collab_list","collab_whoami"])' <<<"$j" >/dev/null \
+      || bad+=("$a: $(jq -c '[.status.conditions[]? | "\(.type)=\(.status)"]' <<<"$j")")
+  done
+  (( ${#bad[@]} == 0 )) || { echo "${bad[*]}"; return 1; }
+  echo "echo-a, echo-b Ready=True on kagent-default with collab-haiku, tools [collab_whoami, collab_list] from collab"
+}
+check agents-ready "" agents_ready
+
+rmcp() {
+  local j
+  j=$(k -n kagent get remotemcpserver collab -o json) || return 1
+  jq -e '[.status.conditions[]? | select(.type=="Accepted" and .status=="True")] | length > 0' <<<"$j" >/dev/null \
+    || { jq -c .status <<<"$j"; return 1; }
+  jq -r '"RemoteMCPServer collab " + ([.status.conditions[] | select(.type=="Accepted") | "Accepted=\(.status)/\(.reason)"] | join(","))' <<<"$j"
+}
+check remotemcpserver-collab "" rmcp
+
+# The proxy runs kagent-collab:<git HEAD>, the image loaded on the node, and the
+# binary reports that sha as its build (-ldflags in the Dockerfile).
+image_head() {
+  local want img id digest build
+  want=kagent-collab:$(git -C "$ROOT" rev-parse --short=12 HEAD)
+  img=$(k -n kagent get deployment kagent-collab -o jsonpath='{.spec.template.spec.containers[0].image}')
+  [[ $img == "$want" ]] || { echo "Deployment runs $img, git HEAD is $want"; return 1; }
+  # The pod's imageID is the digest the node keeps under that tag.
+  digest=$(docker exec "$CLUSTER-control-plane" crictl images -o json \
+    | jq -r --arg t "docker.io/library/$want" '.images[] | select(.repoTags | index($t)) | .repoDigests[0]')
+  [[ -n $digest ]] || { echo "$want is not on node $CLUSTER-control-plane"; return 1; }
+  id=$(k -n kagent get pod -l app=kagent-collab -o jsonpath='{.items[0].status.containerStatuses[0].imageID}')
+  [[ $id == "$digest" ]] || { echo "pod runs $id, the node has $want as $digest"; return 1; }
+  build=$(in_pod curl -fsS http://kagent-collab.kagent.svc.cluster.local:8090/ui/api/snapshot | jq -r .build.proxy)
+  [[ $build == "${want#kagent-collab:}" ]] || { echo "proxy reports build $build, want ${want#kagent-collab:}"; return 1; }
+  echo "$want is on the node and running (${digest##*@sha256:}); snapshot build.proxy $build"
+}
+check proxy-image-head "" image_head
+
+check proxy-ui "" in_pod sh -c 'curl -fsS http://kagent-collab.kagent.svc.cluster.local:8090/ui/ | grep -q "<div id=\"root\"" && echo "/ui/ serves the embedded app"'
+
+route_writers() {
+  local j
+  j=$(k -n kagent get httproute collab-writers -o json) || return 1
+  jq -e '[.status.parents[]?.conditions[]? | select(.type=="ResolvedRefs" and .status=="True")] | length > 0' <<<"$j" >/dev/null \
+    || { jq -c '[.status.parents[]?.conditions[]? | "\(.type)=\(.status)/\(.reason)"]' <<<"$j"; return 1; }
+  echo "HTTPRoute collab-writers ResolvedRefs=True (backend kagent-collab:8090)"
+}
+check httproute-collab-writers "" route_writers
 
 # A wrong bin/kagent checksum stops `make demo-up` before it touches anything.
 mismatch() {

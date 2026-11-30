@@ -1,0 +1,21 @@
+# The proxy config, /etc/collab/config.yaml (ConfigMap kagent-collab, written by
+# hack/demo-up.sh step proxy from this file). Keys and defaults: glossary
+# "Config keys"; an unknown key stops the proxy at startup. Phase 0
+# (foundations) sets these; everything else takes the glossary default.
+phase: 0
+grafanaBaseUrl: http://localhost:3000/grafana
+telemetry:
+  otlpEndpoint: collab-collector.observability.svc.cluster.local:4317
+identity:
+  # The actor-JWT issuer (the controller's substrate.actorJwtIssuer). Its JWKS
+  # is served over TLS signed by the servicedns ClusterTrustBundle, which the
+  # Deployment projects at /run/substrate-servicedns/.
+  issuer: https://idp.ate-system.svc
+  caFile: /run/substrate-servicedns/trust-bundle.pem
+  audience: kagent-collab
+owner:
+  tokenFile: /etc/collab/identity/token
+kagent:
+  controllerAddr: kagent-controller.kagent.svc.cluster.local:8083
+mcp:
+  tools: [core]

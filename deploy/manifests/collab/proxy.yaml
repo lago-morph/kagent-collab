@@ -1,0 +1,77 @@
+# The collab proxy: Deployment and Service kagent-collab (deployment-spec 2.8).
+# hack/demo-up.sh step proxy sets the image (kagent-collab:<git-sha>, built by
+# `make proxy-image` and put on the node with `kind load`; no registry) and the
+# config checksum annotation, so a config change restarts the pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kagent-collab
+  namespace: kagent
+  labels: {app: kagent-collab}
+spec:
+  replicas: 1                     # all state is in memory; a second replica would split it
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: kagent-collab}
+  template:
+    metadata:
+      labels: {app: kagent-collab}    # + collab.kagent.dev/rustfs-client from phase 5 (objects)
+      annotations:
+        collab.kagent.dev/config-sha256: "unset"
+    spec:
+      serviceAccountName: kagent-collab
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+      - name: proxy
+        image: kagent-collab:unset
+        imagePullPolicy: IfNotPresent
+        args: [-config=/etc/collab/config.yaml, -addr=:8090]
+        ports:
+        - {name: http, containerPort: 8090}
+        livenessProbe:
+          httpGet: {path: /healthz, port: http}
+          periodSeconds: 10
+        readinessProbe:
+          httpGet: {path: /readyz, port: http}
+          periodSeconds: 2
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: "1", memory: 512Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: config, mountPath: /etc/collab/config.yaml, subPath: config.yaml, readOnly: true}
+        - {name: identity, mountPath: /etc/collab/identity, readOnly: true}
+        - {name: substrate-servicedns, mountPath: /run/substrate-servicedns, readOnly: true}
+      volumes:
+      - name: config
+        configMap: {name: kagent-collab}
+      - name: identity                # owner.tokenFile: the shared owner JWT (hack/mint-demo-jwt.sh)
+        secret: {secretName: kagent-collab-identity}
+      # Copied verbatim from the controller Deployment (kagent v1.0.1
+      # helm/kagent/templates/controller-deployment.yaml): TLS trust for
+      # idp.ate-system.svc, where the actor-JWT JWKS lives.
+      - name: substrate-servicedns
+        projected:
+          sources:
+          - clusterTrustBundle:
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+              signerName: servicedns.podcert.ate.dev/identity
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kagent-collab
+  namespace: kagent
+  labels: {app: kagent-collab}
+spec:
+  selector: {app: kagent-collab}
+  ports:
+  - {name: http, port: 8090, targetPort: http}
