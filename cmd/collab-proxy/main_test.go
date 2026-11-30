@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -51,6 +53,26 @@ func TestReadyz(t *testing.T) {
 	}
 	if code, _ := get(t, mux, "/healthz"); code != http.StatusOK {
 		t.Fatalf("/healthz: %d", code)
+	}
+}
+
+// TestServeComponentFailure: a component failure (the reconciler manager)
+// ends serve with that error, so the proxy exits non-zero; a normal shutdown
+// returns nil.
+func TestServeComponentFailure(t *testing.T) {
+	boom := errors.New("reconciler: boom")
+	compErr := make(chan error, 1)
+	compErr <- boom
+	srv := &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}
+	if err := serve(context.Background(), srv, compErr); !errors.Is(err, boom) {
+		t.Fatalf("serve = %v, want %v", err, boom)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	srv = &http.Server{Addr: "127.0.0.1:0", Handler: http.NewServeMux()}
+	if err := serve(ctx, srv, make(chan error)); err != nil {
+		t.Fatalf("serve after shutdown = %v, want nil", err)
 	}
 }
 
