@@ -20,6 +20,7 @@ import (
 
 	"kagent-collab/proxy/internal/config"
 	"kagent-collab/proxy/internal/identity"
+	"kagent-collab/proxy/internal/mcp"
 	"kagent-collab/proxy/internal/policy"
 	"kagent-collab/proxy/internal/readiness"
 	"kagent-collab/proxy/internal/reconciler"
@@ -92,7 +93,12 @@ func run(configPath, addr string) error {
 	if err != nil {
 		return err
 	}
-	_ = engine                     // T8 hands it, with recon.Cache(), to the MCP layer.
+	// T8: the MCP layer at POST /mcp.
+	mcpServer, err := mcp.New(mcp.Deps{Config: cfg, Resolver: ident.Resolver, Cache: recon.Cache(), Policy: engine})
+	if err != nil {
+		return err
+	}
+	mux.Handle(mcp.Path, mcpServer)
 	compErr := make(chan error, 1) // the first component failure ends run with it
 	go func() {
 		if err := recon.Start(ctx); err != nil {
