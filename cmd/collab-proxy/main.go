@@ -16,8 +16,12 @@ import (
 	"syscall"
 	"time"
 
+	ctrl "sigs.k8s.io/controller-runtime"
+
 	"kagent-collab/proxy/internal/config"
+	"kagent-collab/proxy/internal/policy"
 	"kagent-collab/proxy/internal/readiness"
+	"kagent-collab/proxy/internal/reconciler"
 	"kagent-collab/proxy/internal/telemetry"
 )
 
@@ -66,6 +70,29 @@ func run(configPath, addr string) error {
 	// Later tasks wire their components here: each registers its readiness
 	// input (readiness.InputJWKS, InputOwnerProbe, InputInformersSynced) and
 	// its routes on mux before Seal.
+
+	// T7: the controller-runtime manager (Agent informer) and the policy
+	// engine. A manager failure stops the proxy; there is no restart loop.
+	restCfg, err := ctrl.GetConfig()
+	if err != nil {
+		return fmt.Errorf("kubernetes config: %w", err)
+	}
+	recon, err := reconciler.New(restCfg, gate.Register(readiness.InputInformersSynced))
+	if err != nil {
+		return err
+	}
+	engine, err := policy.New(cfg.Policy.Mode, recon.Cache())
+	if err != nil {
+		return err
+	}
+	_ = engine // T8 hands it, with recon.Cache(), to the MCP layer.
+	go func() {
+		if err := recon.Start(ctx); err != nil {
+			slog.Error("reconciler stopped; shutting down", "error", err)
+			stop()
+		}
+	}()
+
 	gate.Seal()
 
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
