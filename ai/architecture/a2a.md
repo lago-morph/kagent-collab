@@ -1,0 +1,345 @@
+# A2A forwarder and per-session queue
+
+Package: `internal/a2a`. It uses `internal/kagent` (controller clients), `internal/identity` (`Directory`, `OwnerAuth`) and `internal/policy` (`Engine`). [channels.md](channels.md) delivers through this package. Names follow [../glossary.md](../glossary.md).
+
+The forwarder moves messages between sessions. It holds four things in memory:
+- one inbound queue per target session;
+- the provenance records used by the loop guard and the live view;
+- the task watcher, which sees when a callee's task ends;
+- the automatic-reply logic, which delivers the callee's final output to the caller.
+
+It also serves the external A2A entry. This is a controlled demo: there are no recovery paths. If kagent refuses a message for a reason other than "busy", or the proxy restarts, the demo is broken and `make demo-reset` starts it again.
+
+## Responsibilities
+
+- `a2a_send` (MCP tool): validate the target, check policy and the loop guard, create a session if needed (waiting for it), and enqueue the message. The tool returns once the message is enqueued.
+- Deliver queued messages to kagent in order, one at a time per session. A busy rejection means retry about every 3 s. During normal operation no message is dropped.
+- Watch every task the proxy started until it ends, then deliver an **automatic reply** into the caller's session (or, for an external caller, record it for the visualizer).
+- Keep provenance (parent, root, depth) for the loop guard and the live view.
+- Serve the external entry `POST /agents/{namespace}/{name}` (`kagent-collab:8090`), used by agentgateway and, in-process, by the demo controls.
+- Make every controller call as the owner (the kagent UI identity) and propagate trace context.
+- Report every send, reply, delivery, queue change and turn start or end to `liveview.Sink`, in-process ([ui.md](ui.md)).
+
+It does **not** verify callers ([identity.md](identity.md)), decide access ([policy.md](policy.md)), or own channel instances ([channels.md](channels.md)).
+
+## Platform facts this relies on
+
+| Fact | Source (kagent v1.0.1) |
+| --- | --- |
+| `CreateSession{agent, request_id (1..128), name (≤200, no leading/trailing space or control chars)}`. It is deduplicated per authenticated creator by `request_id`, and returns after the runtime is created. | `proto/kagent/api/v1/sessions.proto:60-71`; `go/core/internal/service/session/interactions.go` (`resolveSend` → `sessions.Create`) |
+| A2A JSON-RPC is served at `POST /agents/{ns}/{name}` on the controller HTTP listener, wrapped in `otelhttp`. Every call must carry the header **`A2A-Version: 1.0`**; without it the controller answers `-32009 VERSION_NOT_SUPPORTED` ("requested 0.3"). | `go/core/internal/a2agateway/http.go:19,35`; `go/core/pkg/app/app.go:451`; phase-0 spike |
+| Measured on the laptop: `CreateSession` (gRPC h2c on :8083) takes about **95 ms** from the golden snapshot, and `SendMessage` with `returnImmediately` about **0.45 s**, returning the task in `TASK_STATE_SUBMITTED`. | phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
+| A send with a `contextId` continues that session. The session ID equals the A2A `contextId`. | `interactions.go` `resolveSend`, `messageSession` |
+| **Busy signal (measured):** a send while the session runs a task is rejected **at once** with JSON-RPC error **`-32004` "resource conflict"**, reason `UNSUPPORTED_OPERATION`. It happens **before** dispatch, so a retry is safe. (In source the same code also covers an unsettled runtime and a session mid-lifecycle.) | `go/core/internal/database/session_tasks.go:49-60`; `interactions.go` `reserveDispatch`, `resolveSend`; phase-0 spike |
+| A retry with the **same message ID** is safe: an already-accepted message returns the existing task and is not run twice. | `session_tasks.go:39-47`; `interactions.go` `PrepareSend` |
+| `configuration.returnImmediately` makes the gateway return the task without waiting for the turn. | `go/core/internal/a2agateway/interactions.go:73` |
+| `GetTask` reads the task from the store. It does **not** wake or dial the actor, so polling is cheap. Measured: the state goes `TASK_STATE_SUBMITTED` → a terminal state. On a completed Claude-harness task **`status.message` is empty**, and the answer is in `artifacts[].parts[].text`, split into many small parts. | `interactions.go:86-100` (`GetTask` → `store.GetSessionTask`); phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
+| The callee's output is in the task's `artifacts[].parts[]`; if the artifacts have no parts, in `status.message.parts[]`. kagent's own MCP `taskReply` concatenates this text into one string; the proxy does not (see [How replies work](#how-replies-work)). | `go/core/internal/mcp/server.go:274-293` (`taskReply`); phase-0 spike |
+| **Replies arrive as many parts, and this can't be turned off.** kagent's Claude driver always runs Claude Code with `--include-partial-messages` (and `--output-format stream-json`), and the runtime appends each streamed text delta as a new part on one text artifact. Measured: a three-sentence reply gave 1 artifact with **37 parts**. ModelConfig `stream: false` has no effect; the Claude compiler never reads `ModelConfig.stream`. | `go/harness/claude/internal/driver/process.go:112-116`; `go/harness/runtime/a2a/executor.go:477-484`; spike row "Why replies arrive fragmented" ([../spikes/README.md](../spikes/README.md)) |
+| The task has ended when it is terminal (`completed`, `failed`, `canceled`, `rejected`) or `input-required` / `auth-required` (kagent quiesces the session). | `a2agateway/interactions.go:323-329` |
+
+## How replies work
+
+**Decision: automatic replies, the natural A2A semantics.** A receiver never calls `a2a_send` to answer. Its turn output is the reply.
+
+1. Every send the proxy makes sets `configuration.returnImmediately: true` and the header `A2A-Version: 1.0`. The response is the `Task`, in `TASK_STATE_SUBMITTED` (about 0.45 s, measured).
+2. The **task watcher** calls A2A `GetTask{id, historyLength: 1}` as the owner every `a2a.watch.pollInterval` (2 s), until the task has ended. This reads kagent's store only and never wakes the callee.
+3. When the task has ended, the proxy builds the reply's parts: its own caller envelope part first, then the task's artifact parts **verbatim**: every part of every artifact, in order, with the same content, and no concatenation, trimming or other change. If the artifacts have no parts, it uses the parts of `status.message` (`ROLE_AGENT`), also verbatim. If neither has any, the reply carries only the envelope part. "Every part" includes non-text parts: on both harnesses a turn that used a tool returns tool-call and tool-result `data` parts (measured in phase 0). They are forwarded verbatim and **unsanitized**, even when they contain claim URLs or KV values (owner decision, 2026-11-29).
+4. It enqueues the reply into the **caller's** session queue as `kind=reply`, with `in_reply_to` = the `message_id` of the message the task answered. If the caller is busy, the reply waits in its queue like any other message.
+
+Rules:
+- **The proxy never alters the callee's output** (owner rule, confirmed 2026-11-29: never alter results from LLM calls). The envelope part in front is the only addition. A reply of 37 parts is delivered as 38 parts: the envelope, then the 37 unchanged.
+- Only `kind=send` and `kind=channel` messages earn a reply. A reply never earns a reply, so conversations can't bounce back and forth.
+- A channel delivery's reply goes to the writer session, with `in_reply_to` = the publish's `message_id` ([channels.md](channels.md)).
+- If the caller is **external** (a demo control or an agentgateway client), there is no caller session. The reply is recorded in the proxy and reported to the live view, and that is what the visualizer shows. In scenario A, the PR review in the reviews box is `pr-reviewer`'s automatic reply.
+- A caller that sent to several agents matches each reply by `in_reply_to`. `a2a_send` returns the `message_id` it will see there.
+- A specialist that doesn't handle a message replies "not processing this message". It is delivered like any reply, and the responder's prompt ignores it. The proxy has no special case for it ([agents-and-harness.md](agents-and-harness.md)).
+
+### Reply parts and display
+
+Consumers that need one string, for display or for assertions (the visualizer, tests), may join the text parts locally, in order and with no separator. That string is for display only: it never replaces or changes the message the proxy stored or delivered. [ui.md](ui.md) and [test-strategy.md](test-strategy.md) refer to this section.
+
+Push notifications are not used: `kagent install` can't set `push.allowHttp` and `push.allowPrivateNetworks`, which the proxy's cluster-internal URL would need. Push is the right core path; the spec lists inbound queues among the core changes.
+
+## Contracts
+
+### `a2a_send` (MCP tool)
+
+Input:
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `agent` | string | Required. `ns/name`, or a bare `name` meaning the caller's namespace. |
+| `session_id` | string | Optional. A canonical UUID. If present, it continues that session. |
+| `message` | string | Required, non-empty, at most 64 KiB UTF-8 |
+
+Result: `{message_id, session_id, created, queued, queue_position?}`.
+
+| Field | Meaning |
+| --- | --- |
+| `message_id` | The UUIDv4 the proxy picked. It is the A2A message ID on every attempt, and the `in_reply_to` of the reply. |
+| `session_id` | The target session, always present |
+| `created` | A new session was created for this send |
+| `queued` | Other items, or a delivery in flight, are ahead of this message |
+| `queue_position` | 1-based position when `queued` |
+
+`a2a_send` never waits for delivery or for the callee's turn. The reply arrives later as a new message, which wakes the caller.
+
+Step order. Any failure stops the call and nothing is sent.
+1. Authenticate the caller → `Principal` C ([identity.md](identity.md)).
+2. Validate the arguments (`invalid_argument`, `too_large`).
+3. Resolve the target Agent from the proxy's informer. Unknown → `not_found`.
+4. If `session_id` is given: `Directory.LookupSession(agent, session_id)`. Not found, or belonging to another Agent → `not_found`. One code on purpose, so session IDs of other Agents can't be probed.
+5. Policy: `send` on the target Agent, the same check with or without `session_id`. Denied → `permission_denied` ([policy.md](policy.md)).
+6. Loop guard (see [Loop guard](#loop-guard)) → `quota_exceeded`.
+7. Without `session_id`:
+   1. `CreateSession{agent, request_id = message_id, name}` (see [Session names](#session-names)). It normally returns in about 95 ms (measured); the call waits up to `a2a.createTimeout` (20 s, inside the 25 s MCP call budget). Timeout or error → `unavailable`, or `not_found` / `failed_precondition` if the Agent is gone or not ready.
+   2. Record provenance.
+   3. Enqueue.
+
+   With `session_id`: enqueue only.
+8. Return.
+
+The **create order** is fixed by the owner decisions: `CreateSession`, then provenance (parent, root, depth), then the first `SendMessage`. Provenance is written before the message is enqueued, so the callee's first turn always finds its own record.
+
+### External entry `POST /agents/{namespace}/{name}` (proxy, port 8090)
+
+The same JSON-RPC body the controller accepts at the same path. Only the A2A `SendMessage` method is supported. agentgateway's HTTPRoute `collab-writers` sends writer-Agent traffic here by path, with no rewrite ([deployment-spec.md](../deployment-spec.md)). The demo controls call the same handler in-process ([ui.md](ui.md)), so every button press passes through the forwarder.
+
+| Request | What the proxy does |
+| --- | --- |
+| No `contextId`, and the Agent is the writer of a Ready `Channel` | Channel setup in [channels.md](channels.md). Returns the writer session ID. |
+| No `contextId`, any other Agent | `CreateSession` (wait up to `a2a.createTimeout`), then provenance (root, depth 0, no parent), then enqueue. Returns the new session ID. |
+| `contextId` present | `LookupSession(agent, contextId)`, then enqueue into that session's queue, which queues if busy. |
+| `SendStreamingMessage`, `GetTask` or any other method | JSON-RPC error `-32004 UnsupportedOperation`, "use the controller at /agents on kagent-controller:8083" |
+
+- The response is an A2A **Message** (`role: agent`), never a Task. Fields: `contextId` = the session ID; one text part `accepted` or `queued`; metadata `collab.message_id`, `collab.queued`, `collab.queue_position`, `collab.channel_instance_id` (setup only).
+- The caller keeps the `contextId` and sends later requests with it.
+- The external caller has no session, so the automatic reply stays in the proxy: it is recorded against the `message_id` and reported to the live view. The visualizer shows it (the review box, or the "reply to alert sender" row).
+- No policy check runs. The external caller is the UI user, not a session principal ([policy.md](policy.md)).
+- The sender is recorded as `agent=external session=-`.
+
+**Routing** (front door, owner decisions):
+- agentgateway routes writer-Agent traffic to the proxy **by path** (`/agents/kagent/<writer>`). That is the plan, not a fallback: agentgateway route matches are path, method, headers and query only, and its CEL `request.body` exists only for policies and transformations, so it can't route on whether the A2A message names a session (phase-0 spike).
+- Session requests take the `contextId` row above, so a busy session queues instead of being rejected.
+- A turn the proxy did not start (a human in the kagent UI chat) is not seen by the forwarder. The forwarder only sees the session as busy, through the busy signal (`-32004` "resource conflict"), and the 3 s retry covers it.
+
+### Internal enqueue (used by channels and by the external entry)
+
+```go
+type Message struct {
+    ID          uuid.UUID     // A2A message ID, stable across retries
+    Kind        Kind          // send | reply | channel
+    From        Endpoint      // sender Agent and session; External for the entry
+    To          Endpoint      // target Agent and session
+    Body        string        // send, channel: text after the envelope line
+    Parts       []a2a.Part    // kind=reply: the callee's parts, verbatim, after the envelope part
+    InReplyTo   uuid.UUID     // kind=reply: the message this answers (the publish ID for channel replies)
+    TaskID      string        // kind=reply: the callee's task
+    ReplyTo     Endpoint      // where the reply goes: the sender, or the channel writer
+    Channel     *ChannelRef   // kind=channel: Channel ns/name and instance ID
+    Hop         int           // see Loop guard
+    Root        string        // root session ID
+    TraceParent trace.SpanContext // the a2a.enqueue span context
+}
+func (f *Forwarder) Enqueue(ctx context.Context, m Message) (position int, err error)
+```
+
+The forwarder keeps every message it has handled (body included) in memory, newest 2,000. That record is the only source of message text for the visualizer ([ui.md](ui.md)).
+
+## Caller envelope
+
+The proxy prefixes every message it delivers with one line. On `send` and `channel`, the first text part is that line, then a blank line, then the body:
+
+```
+[collab] from agent=<ns>/<name> session=<uuid> kind=<send|reply|channel> message=<message_id>[ channel=<ns>/<name>][ in_reply_to=<message_id> task=<task_id>]
+
+<body>
+```
+
+- `agent` and `session` name the sender. On a reply, that is the callee. For the external entry they are `agent=external session=-`.
+- `message=` is this message's `message_id`.
+- `channel=` appears only on `kind=channel`. The body is then the payload as compact JSON on one line.
+- `in_reply_to=` and `task=` appear only on `kind=reply`.
+- On a `reply`, the envelope line is a text part of its own, followed by the callee's parts, unchanged ([How replies work](#how-replies-work)).
+- The envelope is plain text in the A2A message's first text part. The same fields also go in the A2A message `metadata` under `collab.*`, for the optional kagent UI extension.
+- The proxy never alters model-written content. A `send` or `channel` body, and every reply part, is forwarded exactly as written, even if it already starts with a `[collab]` line. The proxy only adds its own envelope part in front. Spoofed envelope lines are a known, accepted gap (not a secure demo).
+
+## Message kinds
+
+| Kind | Produced by | Earns an automatic reply? |
+| --- | --- | --- |
+| `send` | `a2a_send`; the external entry | yes |
+| `reply` | the task watcher, when a callee's task ends | never |
+| `channel` | `channel_publish` fan-out | yes, to the writer session |
+
+## Per-session inbound queue
+
+One FIFO per target session ID, created on first use. Items from all senders share it (sends, replies, channel deliveries), and the session never sees it.
+
+- **Ordering.** Strict FIFO per target session. Only one item is in flight per session. There is no ordering across sessions.
+- **No cap.** Items are never dropped for depth or age. Above `a2a.queue.warnDepth` (20) the forwarder logs a warning and the live view flags the session.
+- **Visible state.** Each change is reported to the live view and logged as `collab.queue.changed` ([observability.md](observability.md)).
+
+### Queue state machine (per target session)
+
+States: `IDLE`, `DELIVERING`, `WAIT_RETRY`, `WAIT_TURN`.
+
+| From | Event | To | Action |
+| --- | --- | --- | --- |
+| IDLE | item enqueued | DELIVERING | start `a2a.deliver`, attempt 1 |
+| DELIVERING | accepted (Task returned) | WAIT_TURN | Pop the head. Start the task watch. Record the running turn (message, root, hop, deliver span). |
+| DELIVERING | busy: JSON-RPC error `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION` (the only retry signal) | WAIT_RETRY | Span event `a2a.attempt busy`. Timer `a2a.queue.retryInterval` (3 s), measured from the end of the attempt. |
+| DELIVERING | any other error (including `-32009`, a missing `A2A-Version` header) or attempt timeout (`a2a.sendTimeout`, 15 s) | IDLE or DELIVERING | The item is a **failed message**: log `collab.message.failed` with the error, report a failed edge, no reply. Continue with the next item. The demo is broken at this point. |
+| WAIT_RETRY | timer fires | DELIVERING | next attempt on the same head, same message ID |
+| WAIT_TURN | task ended, queue non-empty | DELIVERING | attempt the next item at once |
+| WAIT_TURN | task ended, queue empty | IDLE | clear the running turn |
+| WAIT_TURN | item enqueued | WAIT_TURN | wait for the task to end |
+
+- Turns the proxy did not start (a kagent UI chat) have no watch. They show up only as busy rejections, and the 3 s retry covers them.
+- The busy rejection comes back at once (measured), so the retry interval is the whole wait.
+
+### Item states
+
+`QUEUED` → `DELIVERING` → `ACCEPTED` → `DONE` (task ended, reply enqueued or, for a reply, nothing). `DELIVERING` can go to `FAILED` (logged; no notice).
+
+## Provenance records
+
+In memory, keyed by session ID. Created for sessions the proxy creates, and for sessions it first sees as a delivery target.
+
+```go
+type SessionRecord struct {
+    SessionID, Agent      string // Agent as ns/name
+    CreatedByProxy        bool
+    Parent                string // caller session ID; "" for the external entry or unknown
+    Root                  string // root session ID (itself for a root)
+    Depth                 int    // Parent's depth + 1; 0 for a root
+    Role                  string // callee | external | writer | listener
+    ChannelInstance       string // for writer and listener roles
+    CreatedAt             time.Time
+}
+type RootRecord struct { Root string; SessionsCreated int }
+```
+
+The live view gets these records through `liveview.Sink` when they are written ([ui.md](ui.md)).
+
+## Loop guard
+
+It exists only to cap spend. All values come from config and hot-reload.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `a2a.loopGuard.enabled` | `true` | the single off switch |
+| `a2a.loopGuard.maxDepth` | 8 | maximum hop of a message chain |
+| `a2a.loopGuard.maxFanoutPerRoot` | 64 | maximum sessions the proxy creates under one root (callees plus channel listeners) |
+
+- **Hop.**
+  - A message sent during session C's turn has hop = (hop of the message that started C's running turn) + 1.
+  - If C has no running turn tracked by the proxy (a UI chat), the base is 0 and C becomes the root.
+  - External-entry messages have hop 0. Their target session is the root.
+  - Replies are not checked, so a reply is always delivered. They carry the hop of the message they answer.
+- **Root** is inherited the same way.
+- **Fan-out** counts at `CreateSession` time. A failed create releases its count.
+- **Refusal.** `quota_exceeded` with `details: {limit: "max_depth" | "max_fanout_per_root", value, root_id}`. The live view shows it. There are no hourly or global caps.
+
+## Session names
+
+`CreateSession.name` makes proxy-created sessions readable in the kagent sidebar:
+- callee: `collab: <caller-agent> → <agent> <first 8 chars of message_id>`;
+- external: `collab: <agent> <first 8>`; the demo controls pass their own readable name (for example `repo A reviews`, [ui.md](ui.md));
+- channels: see [channels.md](channels.md).
+
+Names are not unique in kagent and never used as keys.
+
+## Owner identity on calls
+
+Every controller call (`CreateSession`, `ListSessions`, A2A `SendMessage`, `GetTask`) goes through `identity.OwnerAuth`, which adds `X-User-Id` (insecure) or the trusted-proxy bearer. The A2A client also adds `A2A-Version: 1.0` to every A2A call. So every proxy-created session's creator is the same identity the kagent UI uses (`admin@kagent.dev` in insecure mode), and these sessions show in the UI and can be opened from it. The actor's own JWT is never forwarded on these calls ([identity.md](identity.md)).
+
+## Trace-context propagation
+
+Span names and attributes follow [observability.md](observability.md). Traces are for debugging in Grafana; the visualizer does not animate from them.
+- `a2a.enqueue` (PRODUCER) is a child of the `mcp.tool/a2a_send` span, the `channel.publish` span, the `channel.setup` span, the `demo.action/*` span, or, for a reply, the callee's `a2a.watch`. The queue item stores its `SpanContext`.
+- `a2a.deliver` (CONSUMER) is a child of that stored context. It carries `a2a.attempt` events and a `session_previous` link, and ends on acceptance.
+- `a2a.watch` (INTERNAL) is a child of `a2a.deliver`. It ends when the task ends and emits `collab.turn.ended`.
+- Each `SendMessage` injects W3C `traceparent` from `a2a.deliver`. The controller's `otelhttp` handler continues the trace into `invoke_agent`.
+- `CreateSession` and `ListSessions` go over gRPC with `otelgrpc` client propagation.
+- For an MCP call that arrives without `traceparent`, the tool span parents on the running turn's `a2a.deliver` context (`collab.parent_source=session_turn`).
+
+## Errors
+
+Tool errors use the shared codes in [mcp-layer.md](mcp-layer.md#error-object).
+
+| Condition | `a2a_send` result | During delivery (queued item) |
+| --- | --- | --- |
+| Bad `agent`, `session_id` or empty `message` | `invalid_argument` | — |
+| Message over 64 KiB | `too_large` | — |
+| Unknown Agent; session not found or of another Agent | `not_found` | — |
+| Policy deny | `permission_denied` | — (checked once, at send) |
+| Loop guard | `quota_exceeded` + `details.limit` | — |
+| `CreateSession`: Agent gone or not ready | `not_found` / `failed_precondition` | — |
+| `CreateSession`: unavailable, or no answer within `a2a.createTimeout` | `unavailable` | — |
+| `SendMessage`: `-32004` "resource conflict", `UNSUPPORTED_OPERATION` (busy) | — | retry every 3 s |
+| `SendMessage`: any other error or timeout | — | failed message: logged, failed edge, no reply |
+| `GetTask` error during a watch | — | keep polling; the watch has no age limit |
+
+External entry: `invalid_argument` → `-32602`, `not_found` → `-32001`, `failed_precondition` and `unavailable` → `-32603`, with `data.collab_code`. HTTP status is always 200, as JSON-RPC requires.
+
+Everything here is in memory. A proxy restart loses queues, watches, provenance and recorded replies; `make demo-reset` starts again.
+
+## Config keys
+
+`a2a.loopGuard.enabled`, `a2a.loopGuard.maxDepth`, `a2a.loopGuard.maxFanoutPerRoot`, `a2a.queue.retryInterval` (3s), `a2a.queue.warnDepth` (20), `a2a.sendTimeout` (15s), `a2a.createTimeout` (20s), `a2a.watch.pollInterval` (2s).
+
+## Integration tests
+
+Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents/{ns}/{name}` plus an in-process gRPC `SessionService`. Each test scripts its responses (busy, accepted, task states, final output, errors) and records requests, headers and timing. Use a fake clock for retry and poll timers, the real policy engine with fixture annotations, an in-memory span recorder, and a recording `liveview.Sink`. Each bullet is one `contract:` test.
+
+`a2a/send`
+- New session, happy path. `CreateSession` happens before provenance, which happens before `SendMessage` (assert the call order and that provenance exists when `SendMessage` arrives). The result has `created: true` and a `session_id`. The `request_id` equals `message_id`, and `returnImmediately` is true.
+- Existing session of that Agent: enqueue, no `CreateSession`.
+- `session_id` of another Agent, and an unknown `session_id`: both `not_found`. No controller send.
+- Bare `name` resolves to the caller's namespace. Bad UUID, empty message, 64 KiB + 1: `invalid_argument` / `too_large`.
+- `CreateSession` slower than `a2a.createTimeout`: the tool returns `unavailable`, nothing is enqueued, and the fan-out count is released.
+- Policy enforce: a caller listed in the target's annotation may send with and without `session_id`; an unlisted caller gets `permission_denied` for both; open mode allows both.
+
+`a2a/queue`
+- Busy twice (`-32004` "resource conflict", `UNSUPPORTED_OPERATION`), then accepted: three attempts, 3 s apart on the fake clock, the same message ID each time.
+- Every A2A request the fake receives carries `A2A-Version: 1.0`; the fake answers `-32009` without it, as the real controller does.
+- Three messages from two senders to one busy session are delivered in enqueue order, one attempt in flight at a time. `queue_position` is 1, 2, 3.
+- The task ends (watch sees `completed`) while items wait: the next item is attempted at once, not after 3 s.
+- A turn the proxy did not start (the fake returns busy with no watch): retried every 3 s until accepted.
+- A non-busy refusal (`InvalidParams`): that item is a failed message (`collab.message.failed`, failed edge to the sink, no reply), and the next item proceeds.
+- 25 items: no drop, and a warning at 21.
+
+`a2a/reply`
+- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with an empty `status.message` and the answer split across several `artifacts[].parts[].text` parts, as the Claude harness does): the caller gets one `kind=reply` whose parts are the envelope part followed by the fake's artifact parts, byte for byte and in the same order and number (none joined or trimmed), `in_reply_to` = the send's `message_id`, and `task=` the task ID.
+- A completed task with no artifact parts and a `ROLE_AGENT` `status.message`: the reply carries the `status.message` parts, verbatim, after the envelope part.
+- A caller that sends to three Agents gets three replies, each with the right `in_reply_to`.
+- The callee ends `failed`: the reply carries whatever parts the task has, verbatim, or only the envelope part.
+- A reply never earns a reply: after the caller's reply-triggered turn ends, nothing goes back to the callee. Total messages: two.
+- The caller is busy when the reply is ready: the reply waits in the caller's queue and is delivered after its turn.
+- An external-entry send: the reply is recorded in the proxy and reported to the sink against the `message_id`; nothing is sent to any session.
+
+`a2a/loop-guard`
+- A chain A→B→C… stops at `maxDepth` + 1 with `quota_exceeded`, `details.limit = max_depth`.
+- Creates under one root stop at `maxFanoutPerRoot`. Sends to existing sessions don't count.
+- `enabled: false`: neither limit applies. A hot reload of `maxDepth` takes effect on the next send.
+- A reply at the depth limit is still delivered.
+
+`a2a/external`
+- No `contextId`, non-writer Agent: one session created. The response Message has `contextId` = the session ID.
+- With `contextId`: queued behind a busy session. The response has `collab.queued: true`.
+- `contextId` of another Agent → `-32001`. A streaming method → `-32004`.
+- No `contextId`, writer Agent: handed to channel setup (see [channels.md](channels.md) tests).
+
+`a2a/owner`
+- Every controller request carries `OwnerAuth` (the fake asserts `X-User-Id` in insecure mode, the bearer in trusted-proxy mode) and never the actor JWT.
+
+`a2a/trace` (shared with `telemetry/queue-context` in observability.md)
+- The outgoing `SendMessage` has a `traceparent` whose span is `a2a.deliver`, whose parent is `a2a.enqueue`, whose parent is `mcp.tool/a2a_send`.
+- The reply's `a2a.enqueue` is a child of the callee's `a2a.watch`. All of it is one trace ID.
+
+`a2a/envelope`
+- The first line matches the documented grammar for all three kinds, with `channel=`, `in_reply_to=` and `task=` only where specified. A `send` body or reply part that starts with `[collab]` is forwarded unchanged, after the proxy's own envelope part. The metadata `collab.*` matches the line.
+
+End-to-end acceptance for these contracts (real Haiku) is in phase 1 (A2A) of [test-strategy.md](test-strategy.md).

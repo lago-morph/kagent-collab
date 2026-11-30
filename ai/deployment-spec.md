@@ -1,0 +1,796 @@
+# Deployment spec (v0.3)
+
+Owner: bead kc-5yj.12.3. This file covers two environments that run the same recipe:
+
+1. **The laptop**: the WSL2 ai-sandbox host, for development, phase demos and the owner's review.
+2. **EC2 behind an external ALB**: a temporary AWS account, deleted afterwards, for demos to other people.
+
+Neither is secure or production. This is a controlled demo: nothing has to survive a restart, and there are no recovery procedures. If something breaks, rebuild it with `make demo-down demo-up demo-seed`. Component behaviour is in [architecture/](architecture/README.md); this file covers only what to install, in what order, with which names.
+
+Implementers read [owner-decisions.md](owner-decisions.md) first. Names follow the [glossary](glossary.md) exactly.
+
+## 1. Names and layout
+
+Everything we add lives in namespace `kagent`, unless a row says otherwise.
+
+| Thing | Name | Notes |
+| --- | --- | --- |
+| kind cluster | `kagent-collab-demo` | Named `<repo>-<name>`, as the host's kind skill requires (the name starts with the repo name). The phase-0 spikes used a separate laptop cluster, `kagent-collab-dev` ([spikes/README.md](spikes/README.md)); the demo uses `-demo`. Its context is `kind-kagent-collab-demo`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). |
+| kubeconfig | `~/.kube/kagent-collab-demo.yaml` | A file of its own. `~/.kube/config` is never touched. |
+| Collab proxy | Deployment and Service `kagent-collab` | Port 8090 `http` serves `/mcp`, `/agents/`, `/ui/`, `/v1/*`, `/healthz` and `/readyz`. The proxy has no OTLP receiver. |
+| Trusted-proxy front | Deployment and Service `kagent-front` (nginx) | Sits in front of `kagent-ui:8080` and injects the shared owner JWT. It is not a login. |
+| Shared owner JWT | Secret `kagent-collab-identity`, key `token` | Read by both `kagent-front` and the proxy (`owner.tokenFile`; see `architecture/identity.md`). |
+| Edge gateway | Gateway `kagent-edge` (agentgateway), listener on 8080 | HTTPRoutes `collab-writers` and `kagent-a2a`. |
+| MCP wiring | RemoteMCPServer `collab` | |
+| Model | ModelConfig `collab-haiku` | Anthropic, `claude-haiku-4-5`. |
+| Harness | Harness `collab-claude` | Claude harness, low reasoning. |
+| Model key | Secret `kagent-anthropic`, key `ANTHROPIC_API_KEY` | Created by `kagent install`. |
+| Object bucket | `kagent-collab` on the bundled RustFS | |
+| RustFS credentials | Secret `collab-rustfs-credentials` | Copied from `ate-system/kagent-rustfs-credentials`. |
+| RustFS access | Service `collab-rustfs` and NetworkPolicy `collab-rustfs-ingress` (both in `ate-system`), EgressPolicy `collab-rustfs` | `collab-rustfs` is port 80 → 9000, so claim-check URLs carry no port (2.7). |
+| Seeding | ConfigMap `collab-demo-objects`, Job `collab-demo-seed` | |
+| Observability | Namespace `observability`: DaemonSet and Service `collab-collector`, Deployment and Service `otel-lgtm` | |
+| Proxy image | `localhost:5001/kagent-collab:<git-sha>` | Pushed to the `kind-registry` container that `make demo-up` starts (2.2). |
+
+Proposed repo layout. The implementation creates it; this spec only names it:
+
+```
+Makefile                         demo-* targets (section 2.10); KIND_NODE_IMAGE pin
+deploy/kind/kind-config.yaml     our copy of kagent's scripts/kind/kind-config.yaml settings
+deploy/kind/kagent-cli.yaml      kagent CLI config for `kagent install`
+deploy/kind/kagent-values.yaml   kagent chart overrides (auth mode, telemetry)
+deploy/kind/kagent-values-insecure.yaml   overlay for the insecure fallback
+deploy/kind/atelet-kind.yaml     atelet registry replacement for kind
+deploy/kind/ec2-ports.yaml       kind extraPortMappings for EC2
+deploy/manifests/observability/  collab-collector, otel-lgtm
+deploy/manifests/edge/           Gateway kagent-edge, HTTPRoutes
+deploy/manifests/collab/         proxy, kagent-front, RBAC, RemoteMCPServer, NetworkPolicy, EgressPolicy
+deploy/manifests/demo/           ModelConfig, Harness, Agents, KVStore/Channel/ObjectStore CRs
+deploy/overlays/{laptop,ec2}/    kustomize: ClusterIP (laptop) vs NodePort (ec2)
+deploy/ec2/terraform/            Terraform module: main.tf, variables.tf, outputs.tf (section 3)
+deploy/ec2/bootstrap.sh          run by user-data on the instance
+hack/mint-demo-jwt.sh            writes Secret kagent-collab-identity
+bin/                             repo-local kagent CLI, gitignored
+```
+
+Add `bin/` to `.gitignore`. The model key lives outside the repo, at `~/.secrets/claude-api-key` (mode 600), so it can never be committed.
+
+## 2. Laptop (WSL2 ai-sandbox host)
+
+### 2.1 Prerequisites and checks
+
+The owner installs and manages kind, kubectl and Docker through ai-sandbox. Sessions never install them. The rest are checked, not installed.
+
+| Item | Expected | Check |
+| --- | --- | --- |
+| kind | v0.33.0 | `kind version` |
+| Node image | the ai-sandbox pin, today `kindest/node:v1.37.0@sha256:a1ed56cf…` (Kubernetes 1.37.0) | `ai-sandbox-kind-image` prints it; it must equal the Makefile's `KIND_NODE_IMAGE` |
+| Docker | running, cgroup v2 | `ai-sandbox-docker-status` |
+| kubectl, helm | kubectl present (1.37.3 on the host), helm 3.16.4 | `kubectl version --client`, `helm version --short` |
+| jq, make, git, openssl | present | `command -v jq make git openssl` |
+| inotify | `fs.inotify.max_user_instances` of 512 or more | `sysctl fs.inotify.max_user_instances` (512 today) |
+| Memory | enough free for the cluster (measured in phase 0, section 2.12) | `free -h` |
+| Existing clusters | no `kagent-collab-demo` owned by another session | `kind get clusters` |
+| Ports on 127.0.0.1 | 5001, 8082, 8090, 3000 free | `ss -ltn` |
+| Network | ghcr.io, cr.agentgateway.dev, raw.githubusercontent.com, github.com, Docker Hub, api.anthropic.com | first install |
+| Model key | `~/.secrets/claude-api-key` exists, mode 600 | `test -s ~/.secrets/claude-api-key` |
+| kagent source | a v1.0.1 checkout at `KAGENT_SRC` (default `/home/claude/src/kagent`) | `git -C $KAGENT_SRC describe --tags` prints `v1.0.1` |
+
+Notes:
+
+- kubectl 1.37.3 matches the 1.37.0 server. The owner has run kagent on Kubernetes 1.37.0.
+- `make demo-preflight` runs every check above and fails with a clear message. It never fixes anything. Pods that fail with "too many open files" mean the inotify limit is too low; tell the owner.
+
+One-time setup. All of it stays inside the repo or `~/src`:
+
+```bash
+git clone --branch v1.0.1 --depth 1 https://github.com/kagent-dev/kagent /home/claude/src/kagent
+# released kagent CLI v1.0.1 into the repo-local bin/ (no sudo)
+USE_SUDO=false KAGENT_INSTALL_DIR="$PWD/bin" bash /home/claude/src/kagent/scripts/get-kagent --version v1.0.1
+bin/kagent version
+```
+
+If the owner would rather manage the kagent CLI through ai-sandbox, use that instead. The Makefile looks for `bin/kagent` first and then `kagent` on PATH.
+
+### 2.2 Cluster: kind with the ai-sandbox node image
+
+We use the host's pinned kind (0.33.0) and node image (Kubernetes 1.37.0), following the host's `kind` skill: look before creating, always pass `--context kind-kagent-collab-demo`, never run `kubectl config use-context`, and never install kind or kubectl ourselves.
+
+kagent v1.0.1's `make create-kind-cluster` is **not** used. It runs `scripts/kind/setup-kind.sh`, which hardcodes `--image="kindest/node:v${KIND_IMAGE_VERSION}"` with an older default version and no digest, so it can't take the ai-sandbox image. We create the cluster ourselves and apply kagent's settings:
+
+```bash
+export KUBECONFIG=$HOME/.kube/kagent-collab-demo.yaml
+kind get clusters                                   # must not already list kagent-collab-demo from another session
+kind create cluster --name kagent-collab-demo --image "$(ai-sandbox-kind-image)" \
+  --config deploy/kind/kind-config.yaml --wait 60s
+kubectl --context kind-kagent-collab-demo get nodes
+```
+
+`deploy/kind/kind-config.yaml` is a copy of kagent's `scripts/kind/kind-config.yaml` (v1.0.1), with a header naming the source:
+
+- `containerdConfigPatches` setting the registry `config_path = "/etc/containerd/certs.d"`;
+- one control-plane node, with the API server on `apiServerAddress: 127.0.0.1`;
+- feature gates `ClusterTrustBundle`, `ClusterTrustBundleProjection` and `PodCertificateRequest`, which Substrate's pod certificates need;
+- `runtimeConfig`: `api/alpha: "false"`, `certificates.k8s.io/v1beta1: "true"`;
+- the kubeadm patch that adds `docker` to the API server's `certSANs`.
+
+Phase 0 (foundations and spikes) checks that kubeadm on 1.37 still accepts these feature gates and the `runtimeConfig`. Some may have gone GA and be locked on; drop any that kubeadm rejects, and record it in `ai/spikes/`.
+
+Then `make demo-up` runs the registry steps from `setup-kind.sh` itself:
+
+1. Start the `kind-registry` container (`registry:2`, `--restart=always`, `127.0.0.1:5001`) if it isn't already running.
+2. On each node, write `/etc/containerd/certs.d/localhost:5001/hosts.toml` pointing at `http://kind-registry:5000`, so `localhost:5001/...` resolves inside the node.
+3. `docker network connect kind kind-registry` if it isn't connected yet.
+4. Apply the `local-registry-hosting` ConfigMap in `kube-public`.
+
+MetalLB (`setup-metallb.sh`) is not installed; nothing here uses a LoadBalancer Service.
+
+Don't run kagent's `make use-kind-cluster`, which merges into `~/.kube/config`. Every command in this file passes `--context kind-kagent-collab-demo`.
+
+### 2.3 kagent v1.0.1: the released `kagent install`
+
+`kagent install` (`go/core/cli/internal/commands/install.go`, `go/core/pkg/install/plan.go`) installs these, in order:
+
+1. the kagent and Substrate CRDs;
+2. the Substrate prerequisites, including Secret `ate-system/kagent-rustfs-credentials`;
+3. the pod-certificate signer;
+4. the bundled Postgres;
+5. atelet;
+6. Substrate, including RustFS at `rustfs.ate-system.svc:9000` with the `ate-snapshots` bucket;
+7. kagent, with the WorkerPool `kagent-default` and the Harnesses `kagent-default`, `codex-default` and `claude-default`.
+
+Verified facts that shape the commands:
+
+- The provider key is read **only from an environment variable**: `ANTHROPIC_API_KEY` for `--provider Anthropic` (`go/core/pkg/env/providers.go`). The install stops if it is empty. The CLI writes the key to a values file on stdin, not to argv (`plan.go`, "A final values file preserves --set precedence without putting the key in argv"). The key ends up in Secret `kagent-anthropic` and in the helm release Secret. That is accepted (the key is capped at about $40).
+- Chart overrides come from the **CLI config file**, not from flags: `install.kagent.valuesFiles` and `install.atelet.valuesFiles` (`proto/kagent/config/v1/config.proto`, `InstallConfig`/`ChartConfig`). Paths are resolved relative to the config file. Our files are applied after the CLI's own inline values, so they win, except over the CLI's `--set` values: `providers.default` and the Postgres client certificate.
+- Flags: `--provider`, `--profile`, `--skip-database-setup`, `--dry-run`, `--output-dir`, plus the global `--config`. Use `--dry-run --output-dir /tmp/kagent-dryrun` to inspect the rendered helm commands first. It needs no key.
+- The CLI loads the kubeconfig through controller-runtime and runs `helm` and `kubectl`, so all three honour `KUBECONFIG`.
+- Unlike `make kagent-cli-deploy`, the release install does **not** add the kind registry replacement for atelet (the Makefile's `KIND_SUBSTRATE_HELM_ARGS`). We add it ourselves in `atelet-kind.yaml`, so actor images can come from `localhost:5001`.
+
+`deploy/kind/kagent-cli.yaml`:
+
+```yaml
+install:
+  defaultModelProvider: Anthropic
+  kagent:
+    valuesFiles: [kagent-values.yaml]        # add kagent-values-insecure.yaml for the fallback (2.4)
+  atelet:
+    valuesFiles: [atelet-kind.yaml]
+```
+
+`deploy/kind/atelet-kind.yaml` (from `substrate/charts/substrate-atelet/values.yaml` `atelet.extraArgs`):
+
+```yaml
+atelet:
+  extraArgs:
+  - --localhost-registry-replacement=kind-registry:5000
+```
+
+`deploy/kind/kagent-values.yaml`:
+
+```yaml
+config:
+  server:
+    auth:
+      mode: trusted-proxy          # 2.4; userIdClaim defaults to sub
+  telemetry:                       # the controller process (2.6)
+    traces:  { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+    metrics: { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+    logs:    { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+  runtimeDefaults:
+    telemetry:                     # every managed agent runtime
+      # runs inside the sandbox: FQDN only (short names don't resolve there), OTLP over HTTP
+      traces:  { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/traces,  protocol: http/protobuf }
+      metrics: { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/metrics, protocol: http/protobuf }
+      # content capture stays off: message and review text never go into telemetry
+```
+
+Install. The key goes from the file into the environment of one process, never onto a command line. `$(<file)` is a bash builtin, so no `cat` process appears in `ps`:
+
+```bash
+export KUBECONFIG=$HOME/.kube/kagent-collab-demo.yaml
+ANTHROPIC_API_KEY="$(<~/.secrets/claude-api-key)" \
+  bin/kagent --config deploy/kind/kagent-cli.yaml install --provider Anthropic
+kubectl --context kind-kagent-collab-demo -n kagent get harness,workerpool,modelconfig
+```
+
+- Re-running the same command is an idempotent upgrade: every step is `helm upgrade --install`, and existing keys and secrets are preserved. It re-supplies the key from `~/.secrets/claude-api-key`, so Secret `kagent-anthropic` stays current.
+- **Any other `helm upgrade` of the kagent release must re-supply the key.** Measured in phase 0: a `helm upgrade --reuse-values` of the kagent release reset Secret `kagent-anthropic` to the install-time key, and turns then failed with "Invalid API key". So every such upgrade adds `--set-file providers.anthropic.apiKey=$HOME/.secrets/claude-api-key`, or re-applies the Secret afterwards without printing the key:
+
+  ```bash
+  kubectl --context kind-kagent-collab-demo -n kagent create secret generic kagent-anthropic \
+    --from-file=ANTHROPIC_API_KEY=$HOME/.secrets/claude-api-key --dry-run=client -o yaml \
+    | kubectl --context kind-kagent-collab-demo apply -f -
+  ```
+
+  The demo's own steps change the kagent release only by re-running `kagent install` (2.3, 2.4), never with a bare `helm upgrade`.
+- Expect 10 to 20 minutes on a cold cache, mostly image pulls. Record the time in phase 0.
+- The telemetry endpoints point at `collab-collector`, which section 2.6 installs first.
+
+### 2.4 Auth mode: trusted-proxy first, insecure as the fallback
+
+**Trusted-proxy.** The controller takes the user from `Authorization: Bearer <JWT>`, reading the `sub` claim **without checking the signature** (`go/core/internal/httpserver/auth/proxy_authn.go`). It checks `exp` only when the claim is present.
+
+- So the laptop needs no identity provider. `kagent-front` injects one fixed token on every UI request.
+- The proxy sends the same token, so the sessions it creates belong to the UI's user. See `architecture/identity.md`, "Owner credentials".
+
+Mint the token and store it once per cluster (`hack/mint-demo-jwt.sh`):
+
+```bash
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+h=$(printf '{"alg":"HS256","typ":"JWT"}' | b64url)
+p=$(printf '{"iss":"kagent-collab-demo","sub":"admin@kagent.dev","email":"admin@kagent.dev","name":"Demo admin"}' | b64url)
+s=$(printf '%s.%s' "$h" "$p" | openssl dgst -sha256 -hmac "$(openssl rand -hex 32)" -binary | b64url)
+printf '%s.%s.%s' "$h" "$p" "$s" | kubectl --context kind-kagent-collab-demo -n kagent \
+  create secret generic kagent-collab-identity --from-file=token=/dev/stdin \
+  --dry-run=client -o yaml | kubectl --context kind-kagent-collab-demo apply -f -
+```
+
+The token has no `exp`, so it never expires. It is not a secret in any real sense: anyone who reaches the controller can forge one. That is why section 3 never exposes the controller.
+
+`kagent-front` is nginx (`nginx:1.29-alpine`, pinned by digest at implementation), 1 replica, Service port 8080. Its config template uses the nginx image's built-in envsubst, with `DEMO_TOKEN` taken from the Secret:
+
+```nginx
+server {
+  listen 8080;
+  location = /healthz { return 200 "ok\n"; }
+  location / {
+    proxy_pass http://kagent-ui.kagent.svc:8080;
+    proxy_set_header Authorization "Bearer ${DEMO_TOKEN}";   # replaces any client value
+    proxy_set_header Host $host;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;                                      # chat is SSE
+    proxy_read_timeout 1800s;
+    proxy_send_timeout 1800s;
+  }
+}
+```
+
+The kagent UI's nginx always forwards `Authorization` to the controller on `/api/`, `/a2a/` and `/mcp` (`helm/kagent/values.yaml`, `ui.additionalForwardedHeaders`). The UI's `/oauth2/userinfo` lookup gets `index.html` back, which the UI treats as "unsecured": no user is shown and no redirect happens (`docs/architecture/oidc-proxy-authentication.md`). The phase-0 spike "trusted-proxy works with the UI and the proxy" checks that chat, the session sidebar and proxy-created sessions all work this way.
+
+Spike result (2026-11-29, `ai/spikes/README.md`): with the token injected, the UI lists Agents; without it, it lists none. A bare `X-User-Id` gets 401. **Switch the mode before creating any demo sessions.** Sessions created in insecure mode are owned by the raw user ID and can't be seen by the trusted-proxy principal (`PrincipalID(trusted-proxy:<iss>, sub)`).
+
+**Fallback to insecure.** Use it if the spike fails. Three changes, and nothing else moves:
+
+1. `deploy/kind/kagent-values-insecure.yaml` contains only `config: {server: {auth: {mode: insecure}}}`. List it after `kagent-values.yaml` in `kagent-cli.yaml`, then re-run the install command from 2.3.
+2. Set the proxy config `owner.mode: insecure`. The proxy then sends `X-User-Id: admin@kagent.dev`, which is what the UI resolves to in insecure mode (`authn.go`).
+3. Leave `kagent-front` as it is. In insecure mode the controller ignores `Authorization`, so the front works unchanged.
+
+`make demo-up AUTH_MODE=insecure` does all three. If the modes don't match, the proxy stays not-ready and logs "owner.mode does not match controller auth mode" (`identity.md`).
+
+### 2.5 agentgateway and routes
+
+agentgateway is the product, a Gateway API controller (v1.7.0; Substrate's egress also runs `cr.agentgateway.dev/agentgateway:v1.7.0`). It fronts every external A2A request.
+
+```bash
+kubectl --context kind-kagent-collab-demo apply --server-side \
+  -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
+helm --kube-context kind-kagent-collab-demo upgrade -i --create-namespace -n agentgateway-system \
+  --version v1.7.0 agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds
+helm --kube-context kind-kagent-collab-demo upgrade -i -n agentgateway-system \
+  --version v1.7.0 agentgateway oci://cr.agentgateway.dev/charts/agentgateway
+kubectl --context kind-kagent-collab-demo get gatewayclass agentgateway
+```
+
+The Gateway and routes are in `deploy/manifests/edge/`. kagent's public A2A HTTP path is `POST /agents/{namespace}/{name}` on `:8083` (`go/core/internal/a2agateway/http.go`). The proxy serves the same path for writer Agents, so no rewrite is needed.
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: kagent-edge, namespace: kagent}
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+  - {name: http, protocol: HTTP, port: 8080, allowedRoutes: {namespaces: {from: Same}}}
+---
+# Writer Agents (channel writers, and the PR reviewer for its per-session queue) go to the proxy.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: collab-writers, namespace: kagent}
+spec:
+  parentRefs: [{name: kagent-edge}]
+  rules:
+  - matches:
+    - path: {type: PathPrefix, value: /agents/kagent/platform-incident-responder}
+    - path: {type: PathPrefix, value: /agents/kagent/edge-incident-responder}
+    - path: {type: PathPrefix, value: /agents/kagent/pr-reviewer}
+    backendRefs: [{name: kagent-collab, port: 8090}]
+---
+# Everything else goes to the controller.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: kagent-a2a, namespace: kagent}
+spec:
+  parentRefs: [{name: kagent-edge}]
+  rules:
+  - matches: [{path: {type: PathPrefix, value: /agents/}}]
+    backendRefs: [{name: kagent-controller, port: 8083}]
+```
+
+- Gateway API precedence picks the longest matching prefix, so writer paths go to the proxy.
+- All writer-Agent traffic goes, by path, to the proxy's external entry, which puts requests that carry a session into that session's queue. This is the plan, not a fallback: the phase-0 spike found agentgateway route matches are path, method, headers and query only (CEL `request.body` exists only for policies and transformations), so it can't route on the A2A body.
+- The demo controls don't go through agentgateway. The visualizer backend is the proxy itself, and its demo buttons call the external-entry code in-process, so every button press passes the proxy's queue. agentgateway is the front door for any other external A2A client (curl, tests).
+- agentgateway names the Service it creates for a Gateway after the Gateway. Confirm the name (expected `kagent-edge.kagent.svc:8080`) in phase 0.
+- Configure agentgateway's tracing to export to `collab-collector:4317` and propagate `traceparent` (spike S-OBS-1 in `architecture/observability.md`).
+- The edge is never published outside the cluster, on either environment. Only in-cluster callers (tests) and `kubectl port-forward` reach it.
+
+### 2.6 Observability: collab-collector and otel-lgtm
+
+Everything is in namespace `observability`; the manifests are in `deploy/manifests/observability/`. The pipeline design (receivers, processors, what the UI queries) is in `architecture/observability.md`. Deployment needs:
+
+- **`otel-lgtm`**: Deployment with image `grafana/otel-lgtm:0.41.2`, pinned, 1 replica.
+  - Storage is emptyDir: the data is lost when the pod restarts, which is accepted.
+  - Limits 2 GiB of memory and 1 CPU.
+  - Service `otel-lgtm` ports: 3000 Grafana, 4317 and 4318 OTLP, 3200 Tempo, 3100 Loki (the upstream manifest leaves it out), 9090 Prometheus.
+  - Grafana is served under a sub-path everywhere, so deep links work the same on both environments:
+    - `GF_SERVER_SERVE_FROM_SUB_PATH=true`
+    - `GF_SERVER_ROOT_URL=%(protocol)s://%(domain)s:%(http_port)s/grafana/` on the laptop
+    - `https://<demo-host>/grafana/` on EC2
+  - The UI's `grafanaBaseUrl` is `http://localhost:3000/grafana` on the laptop and `https://<demo-host>/grafana` on EC2.
+- **`collab-collector`**: DaemonSet with image `otel/opentelemetry-collector-contrib`, pinned. kind has one node.
+  - Mounts hostPath `/var/log/pods` read-only, for the `filelog` receiver that collects pod logs centrally.
+  - Service `collab-collector` ports: 4317 (gRPC), 4318 (HTTP), 13133 (health).
+  - ServiceAccount with a ClusterRole for `k8sattributes`: `get`, `list` and `watch` on `pods`, `namespaces` and `replicasets` (apps).
+  - Exports to `otel-lgtm:4317` only. The visualizer does not read telemetry; it is driven by the proxy's own events.
+- **Producers**: the controller (`kagent-values.yaml`, 2.3), the proxy (its config, `architecture/observability.md`) and agentgateway (2.5) send OTLP gRPC to `collab-collector.observability.svc:4317`. The runtimes run inside the sandbox, so they use the FQDN over OTLP HTTP, `http://collab-collector.observability.svc.cluster.local:4318/v1/<signal>` (`http/protobuf`): measured in phase 0, short names don't resolve there and the export fails silently.
+  - The endpoint must be a DNS name.
+  - The kagent compiler adds a runtime's OTLP endpoint to that runtime's egress destinations (`docs/architecture/telemetry.md`, "Enabling export"), so sessions reach the collector through the Substrate egress gateway.
+  - The phase-0 spike "trace continuity" confirms this path works.
+
+Apply the observability stack **before** `kagent install` in `make demo-up`, so the first controller start already exports.
+
+### 2.7 RustFS bucket and credentials for the proxy
+
+RustFS (`rustfs.ate-system.svc:9000`, path-style, region `us-east-1`) comes with Substrate. The proxy and sessions reach it through our own Service `collab-rustfs` (port 80, step 2).
+
+- Its credentials, `rustfsadmin`/`rustfsadmin` by default, are in Secret `ate-system/kagent-rustfs-credentials` with keys `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (`go/core/pkg/install/substrate_values.go`, `substrate_init.go`).
+- Substrate's NetworkPolicies deny all ingress in `ate-system`. RustFS admits only `ate-api-server`, `atelet` and its bucket-init Job (`substrate/charts/substrate/templates/rustfs.yaml`, `ate-system-networkpolicies.yaml`).
+- kind v0.33's kindnet enforces NetworkPolicy.
+
+Steps (in `make demo-up`; the bucket itself is created by `make demo-seed`):
+
+1. Copy the credentials into `kagent` without printing them:
+
+   ```bash
+   kubectl --context kind-kagent-collab-demo -n ate-system get secret kagent-rustfs-credentials -o json \
+     | jq '{apiVersion, kind, type, data, metadata: {name: "collab-rustfs-credentials", namespace: "kagent"}}' \
+     | kubectl --context kind-kagent-collab-demo apply -f -
+   ```
+
+   These are RustFS root credentials. That is acceptable for a throwaway demo; they never reach a session.
+2. Apply Service `collab-rustfs` in `ate-system`: port 80 → targetPort 9000, selector `app=rustfs`. The proxy presigns against `http://collab-rustfs.ate-system.svc.cluster.local`, with no port. Both reasons were measured in phase 0: the egress gateway strips the port from the `Host` header, which breaks SigV4 for a URL signed for `:9000` (403); and short Service names don't resolve inside the sandbox, so always use the FQDN. The YAML is in [architecture/object-store.md](architecture/object-store.md#download-path-from-the-session).
+3. Apply NetworkPolicy `collab-rustfs-ingress` in `ate-system` (the phase-0 spike confirmed it is necessary: Substrate's own policy admits only ate-api-server, atelet and the bucket-init Job). It admits, on TCP 9000 (the pod port that Service `collab-rustfs` forwards to), pods labelled `app=atenet-egress` (claim-check downloads from sessions) and pods in `kagent` labelled `collab.kagent.dev/rustfs-client: "true"` (the proxy and the seed Job). The full YAML is in [architecture/object-store.md](architecture/object-store.md). NetworkPolicies are additive, so Substrate's chart is not edited.
+4. Apply EgressPolicy `collab-rustfs` in `kagent` with origin `http://collab-rustfs.ate-system.svc.cluster.local` and no authentication block. The Agents that download objects reference it from phase 5 (objects): `pr-reviewer` (`object_fetch`) and the two responders (reading incident reports). The specialists don't: their uploads go to the proxy. The signed host must be exactly `collab-rustfs.ate-system.svc.cluster.local`, with no port, everywhere.
+5. `make demo-seed` (2.10) creates bucket `kagent-collab` if it is missing and uploads the seeded objects.
+
+Downloads use a presigned GET straight from RustFS (measured in phase 0: it works; tampered and expired URLs are rejected). The harness image has no client that can PUT, so uploads post the base64-encoded tarball (busybox `wget --post-file` truncates binary at the first NUL byte) with `wget --post-file` to a single-use claim URL on the proxy (`/v1/claims/{token}`), and the proxy streams it into RustFS with its own credentials ([architecture/object-store.md](architecture/object-store.md#object_upload)).
+
+### 2.8 The proxy: Deployment, Service, RBAC, RemoteMCPServer
+
+Image: a multi-stage `docker build`, which needs no host Go or buildx (the host has no buildx), pushed to the kind registry with an immutable tag:
+
+```bash
+tag=$(git rev-parse --short HEAD)
+docker build -t localhost:5001/kagent-collab:$tag .
+docker push localhost:5001/kagent-collab:$tag
+```
+
+**Deployment `kagent-collab`:**
+
+- 1 replica, strategy `Recreate`. All state is in memory (queues, channel instances, KV contents, the claim-check record); a second replica would split it.
+- ServiceAccount `kagent-collab`.
+- Pod labels `app: kagent-collab` and `collab.kagent.dev/rustfs-client: "true"`.
+- Container port `http` 8090 (MCP, external entry, and the visualizer backend: `/ui` and `/ui/api`).
+- Env from Secret `collab-rustfs-credentials`.
+- Volumes:
+  - ConfigMap `kagent-collab`, mounted at `/etc/collab/config.yaml`. This holds the proxy config: controller address `kagent-controller.kagent:8083`, `owner.{mode,tokenFile,user}`, policy modes, loop-guard limits and KV seeds. The keys are defined in the architecture files.
+  - Secret `kagent-collab-identity`, mounted at `/etc/collab/identity/` (`owner.tokenFile: /etc/collab/identity/token`).
+  - Projected volume `substrate-servicedns`, copied verbatim from the controller Deployment (`helm/kagent/templates/controller-deployment.yaml`). Its source is `clusterTrustBundle` with signer `servicedns.podcert.ate.dev/identity`, label `podcert.ate.dev/canarying: live`, path `trust-bundle.pem`, mounted at `/run/substrate-servicedns/`. It gives the proxy TLS trust for `idp.ate-system.svc`, where the actor-JWT JWKS lives.
+- Probes: liveness `GET /healthz`, readiness `GET /readyz` (`identity.md` defines when readiness turns true).
+- Resources: requests 100m CPU / 128 MiB; limits 1 CPU / 512 MiB.
+
+**Service `kagent-collab`:** ClusterIP on the laptop, port 8090 `http`. On EC2, a second Service `kagent-collab-public` (NodePort 30090 → 8090) exposes HTTP only; see 3.6.
+
+**RBAC.** A ClusterRole bound to SA `kagent-collab`:
+
+- `agents.api.kagent.dev`: get, list, watch.
+- `channels`, `kvstores` and `objectstores` in `collab.kagent.dev`: get, list, watch. Their `/status` subresources: get, update, patch.
+- `events` (core): create, patch, for Kubernetes events on our CRs.
+
+The proxy needs no Secret RBAC: it reads its Secrets as mounted files.
+
+**CRDs:** `deploy/manifests/collab/crds/` holds `Channel`, `KVStore` and `ObjectStore` (`collab.kagent.dev/v1alpha1`, categories `kagent,collab`), per `architecture/crds.md`. They are applied before the proxy.
+
+**RemoteMCPServer `collab`:**
+
+```yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata: {name: collab, namespace: kagent}
+spec:
+  description: Collaboration tools - A2A between sessions, channels, KV stores, object claim checks.
+  protocol: STREAMABLE_HTTP
+  url: http://kagent-collab.kagent.svc.cluster.local:8090/mcp   # FQDN: the session runtime calls it, and short names don't resolve in the sandbox
+  timeout: 30s
+  actorJwt:
+    audiences: [kagent-collab, kagent-agent-info]
+    expirationSeconds: 900
+```
+
+`kagent-agent-info` is the audience that `AgentIdentityService/ResolveAgentIdentity` needs (owner decisions, identity facts). The egress gateway injects the actor JWT, so its value never enters the runtime (`go/api/v1alpha3/actor_jwt_types.go`).
+
+Network path checklist (all verified in phase 0):
+
+- session → egress gateway → `kagent-collab.kagent.svc.cluster.local:8090/mcp` (FQDN; also the origin of the upload claim URL);
+- proxy → `kagent-controller:8083` (h2c gRPC and A2A HTTP);
+- proxy → `idp.ate-system.svc:443` (allowed by Substrate's `ate-idp-server` policy, which admits any source);
+- proxy → `collab-rustfs.ate-system.svc.cluster.local:80` → RustFS pod :9000 (`collab-rustfs-ingress`);
+- proxy → Kubernetes API;
+- session → egress gateway → `collab-rustfs.ate-system.svc.cluster.local:80` → RustFS pod :9000 (claim checks, phase 5 (objects)).
+
+The `kagent` namespace has no NetworkPolicies of its own.
+
+### 2.9 Demo model, harness and Agents
+
+All of these are in `deploy/manifests/demo/`, in namespace `kagent`. They sit there because `Agent.spec.harnessRef` is namespace-local, and a ModelConfig's key Secret must be in its own namespace (`go/api/v1alpha3`). Agent prompts, tool lists and access annotations are owned by `architecture/agents-and-harness.md`; this section covers only the wiring.
+
+```yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata: {name: collab-haiku, namespace: kagent}
+spec:
+  provider: Anthropic
+  model: claude-haiku-4-5
+  apiKeySecret: kagent-anthropic          # created by kagent install
+  apiKeySecretKey: ANTHROPIC_API_KEY
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata: {name: collab-claude, namespace: kagent}
+spec:
+  claude: {}
+  env:
+  - {name: MAX_THINKING_TOKENS, value: "1024"}   # low reasoning; phase 0 checks Claude Code honours it
+  substrate:
+    workerPoolRef: {name: kagent-default}
+    snapshotPolicy: {location: s3://ate-snapshots/kagent/}
+```
+
+Why low reasoning lives on the Harness:
+
+- The kagent Claude compiler rejects every Anthropic ModelConfig option except `baseUrl` (`go/core/internal/translator/claude/compiler.go`), and passes only `--model` to Claude Code.
+- So the ModelConfig carries the model and the key, and the Harness carries the reasoning level. Each is a one-line change.
+- `MAX_THINKING_TOKENS` is not one of the environment variables the harness owns (`go/harness/claude/config/config.go`, `OwnsEnvironment`), so it is allowed.
+
+Demo Agents. All use `harnessRef: {name: collab-claude}` and `spec.template.inline.modelConfig: {name: collab-haiku}`. Tools are under `spec.template.inline.tools` as `mcp: {server: {kind: RemoteMCPServer, name: collab}, tools: [...]}`.
+
+| Agent | Scenario | Phase | Extra |
+| --- | --- | --- | --- |
+| `pr-reviewer` | A | 1 (A2A) | `egressPolicyRefs: [collab-rustfs]` from phase 5 (objects) |
+| `platform-incident-responder` | C, writer of `platform-incidents` | 3 (channels) | `egressPolicyRefs: [collab-rustfs]` from phase 5 (objects), so it can read incident reports |
+| `edge-incident-responder` | C, writer of `edge-incidents` | 3 (channels) | as above |
+| `kubernetes-specialist` | C, listener on `platform-incidents` | 3 (channels) | none (incident-report uploads go to the proxy) |
+| `infrastructure-specialist`, `security-specialist` | C, listeners on both channels (separate sessions per channel) | 3 (channels) | as above |
+| `echo-a`, `echo-b` | phase-0 spikes and tests only | 0 | |
+
+[architecture/agents-and-harness.md](architecture/agents-and-harness.md) owns the prompts, tools and access annotations. Apply the CRs for the current phase together with the Agents: `Channel` (phase 3), `KVStore` (phase 2), and the ObjectStores `pr-context` and `incident-reports` (phase 5).
+
+### 2.10 Make targets
+
+The Makefile lives at the repo root. Each target is idempotent and passes `--context kind-$(CLUSTER)` and `KUBECONFIG=$(KUBECONFIG_FILE)` everywhere.
+
+Variables:
+
+- `CLUSTER=kagent-collab-demo`
+- `KIND_NODE_IMAGE`: the ai-sandbox pin, recorded in the repo (today `kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5`). On the laptop `demo-preflight` checks it equals `$(ai-sandbox-kind-image)`; on EC2, where that command doesn't exist, it is used as is.
+- `KAGENT_SRC=/home/claude/src/kagent`
+- `KUBECONFIG_FILE=$(HOME)/.kube/kagent-collab-demo.yaml`
+- `DEMO_ENV=laptop|ec2`
+- `AUTH_MODE=trusted-proxy|insecure`
+- `PHASE=0..7`, which selects which demo manifests are applied
+
+| Target | Does |
+| --- | --- |
+| `demo-preflight` | The checks in 2.1. |
+| `demo-up` | `demo-preflight`, then: (1) `kind create cluster --name $(CLUSTER) --image $(KIND_NODE_IMAGE) --config deploy/kind/kind-config.yaml` and the registry steps (2.2; skipped if the cluster exists); (2) observability (2.6); (3) `kagent install` with the key from `~/.secrets/claude-api-key` (2.3, 2.4), which re-supplies the key on every run, so Secret `kagent-anthropic` is never left at an old key; (4) Gateway API CRDs, agentgateway, `kagent-edge` and its routes (2.5); (5) the RustFS secret copy, Service `collab-rustfs`, NetworkPolicy and EgressPolicy (2.7); (6) the owner JWT Secret if missing, `kagent-front`, the collab CRDs, RBAC, ConfigMap, proxy image build and push, the proxy Deployment and RemoteMCPServer (2.8); (7) ModelConfig, Harness, Agents and CRs for `PHASE` (2.9); (8) wait for every Deployment to be Available, for every demo Agent to be Ready (its golden snapshot built), and for the proxy's `/readyz`. |
+| `demo-seed` | The steps in [architecture/object-store.md](architecture/object-store.md), "make demo-seed": tar each `demo/objects/<store>/<object>/` reproducibly; put the tarballs into ConfigMap `collab-demo-objects`; run Job `collab-demo-seed` (aws-cli image, label `collab.kagent.dev/rustfs-client: "true"`), which creates bucket `kagent-collab` if missing and uploads the `pr-context` objects to `s3://kagent-collab/objectstores/<ns>/<store>/<object>.tar.gz` with `--metadata sha256=<hex>`; apply the `ObjectStore` (`pr-context`, and `incident-reports`, which starts empty and is filled by specialist uploads) and `KVStore` manifests; render the KV seed entries into the proxy ConfigMap. Before phase 5 (objects) it seeds KV only. |
+| `demo-reset` | Clears demo state but keeps the cluster and the seeded objects. It calls `POST /v1/admin/kv/{ns}/{name}/clear` for each KVStore (a clear re-applies the seeds; [architecture/kv-store.md](architecture/kv-store.md)) and `POST /ui/api/demo/forget-sessions` (the visualizer's repo → session and responder caches). Both go over a short-lived port-forward to `kagent-collab:8090`. Live sessions are left to kagent's normal expiry. For a fully clean state, `kubectl rollout restart deploy/kagent-collab` drops every in-memory queue and channel instance. Target: under a minute. |
+| `demo-down` | `kind delete cluster --name kagent-collab-demo`, then deletes `KUBECONFIG_FILE` and stops the port-forward units. Leaves `kind-registry` and images alone, because other kind users on the host may share them. |
+| `demo-forward` | Installs and starts the port-forward units (2.11). |
+| `demo-status` | Pods that are not Ready, proxy `/readyz`, the URLs. |
+
+Phase demos use `make demo-up PHASE=<n> && make demo-seed`. Rehearse from `make demo-reset`.
+
+### 2.11 Port-forwards and URLs
+
+Port-forwards follow the host convention: systemd user units with `Restart=always`, bound to 127.0.0.1. WSL's localhost forwarding makes them reachable from the Windows browser. The template unit is `~/.config/systemd/user/kagent-collab-pf@.service`; `make demo-forward` installs it and runs one instance per row:
+
+```ini
+[Unit]
+Description=kagent-collab port-forward %i
+[Service]
+Environment=KUBECONFIG=%h/.kube/kagent-collab-demo.yaml
+EnvironmentFile=%h/.config/kagent-collab/pf-%i.env
+ExecStart=/usr/bin/kubectl --context kind-kagent-collab-demo -n ${NS} port-forward --address 127.0.0.1 svc/${SVC} ${PORTS}
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=default.target
+```
+
+| Instance | Service | Local URL | What |
+| --- | --- | --- | --- |
+| `ui` | `kagent/kagent-front` `8082:8080` | http://localhost:8082/ | The kagent UI, as the shared owner identity |
+| `collab` | `kagent/kagent-collab` `8090:8090` | http://localhost:8090/ui/ | Our visualizer and demo controls |
+| `grafana` | `observability/otel-lgtm` `3000:3000` | http://localhost:3000/grafana/ | Traces, logs, metrics |
+| `edge` (optional) | `kagent/kagent-edge` `8088:8080` | http://localhost:8088/agents/kagent/<agent> | External A2A from curl and tests |
+
+Never forward the controller's `:8083` except briefly, for debugging. Forwarding straight to `kagent-ui` bypasses the front and breaks trusted-proxy mode.
+
+### 2.12 Capacity on the laptop
+
+These are estimates from [reviews/infra.md](reviews/infra.md). Phase 0 replaces them with measured numbers (method in 3.3), which also size the EC2 instance:
+
+| Item | Estimate |
+| --- | --- |
+| Baseline (control plane, kagent, Postgres, Substrate, RustFS) | ~5-6 GiB |
+| otel-lgtm, collector, agentgateway, proxy, front | ~2-3 GiB |
+| Sessions: kagent quiesces after every turn, so memory tracks concurrent turns; each actor's limit is 1 CPU / 1 GiB (`config.runtimeDefaults`). Scenario C peaks at 2 responders + 6 listeners, plus 2 PR sessions | up to ~10 GiB |
+| **Peak** | **~17-19 GiB** |
+
+The host has about 17 GiB available alongside other tenants, so don't run scenario C's full fan-out at the same time as another kind cluster. If the node squeezes the host, cap it with `docker update --memory 16g --memory-swap 16g kagent-collab-demo-control-plane`. That is a bare cgroup cap: it should OOM sessions, not etcd, but measure first.
+
+### 2.13 After a WSL or Docker restart
+
+Nothing is expected to survive. Proxy state (queues, channel instances, KV contents, claim-check records, demo caches) is in memory and gone. Start again with `make demo-down demo-up demo-seed`. A demo run never relies on state from before a restart.
+
+### 2.14 Teardown
+
+```bash
+make demo-down                     # cluster, kubeconfig file, port-forward units
+systemctl --user disable --now 'kagent-collab-pf@*'   # if demo-down was skipped
+```
+
+These are only for when the owner says nobody else on the host uses them:
+
+- `docker rm -f kind-registry`
+
+Never remove the kind node image: it is the host's shared ai-sandbox pin.
+
+Never run `kind delete clusters --all` or `docker system prune` on this host. kind clusters and images from other repos live there too.
+
+## 3. EC2 behind an internet-facing ALB (temporary AWS account)
+
+### 3.1 Assumptions and tooling
+
+- **Account:** a fresh, disposable AWS sandbox account that the owner gets for the demo. It is short-lived and deleted afterwards. One operator with an admin role. The AWS CLI v2 runs on the laptop with a profile for that account (`AWS_PROFILE=kagent-demo`).
+- **Region:** `us-east-1` unless the sandbox account says otherwise (`region` variable).
+- **Tooling: Terraform only.** One module in `deploy/ec2/terraform/` (`main.tf`, `variables.tf`, `outputs.tf`) with the AWS provider. `terraform apply` stands it up and `terraform destroy` removes all of it. The state file stays local in that directory (gitignored); it is thrown away with the account.
+- **No login front.** The demo is public for its short life. Anyone with the URL is the shared admin user inside kagent (owner decisions). Access can be restricted later through the `allowed_cidr` variable (default `0.0.0.0/0`) if ever needed.
+- **DNS and certificate.** The DNS name and TLS certificate come with the temporary sandbox account and are handled by the owner. Terraform takes the certificate as the `certificate_arn` variable and the host name as `demo_host`.
+- **Same recipe as the laptop.** The instance runs the same `make demo-up demo-seed` with `DEMO_ENV=ec2`. The only differences:
+  - Three NodePorts reachable from the ALB, through kind `extraPortMappings`.
+  - The model key comes from SSM Parameter Store.
+  - kind and kubectl are installed by the bootstrap at the laptop's versions, and the node image is the repo's `KIND_NODE_IMAGE` pin.
+
+### 3.2 Network
+
+- VPC `10.42.0.0/16`, with two public subnets: `10.42.0.0/24` and `10.42.1.0/24` in two AZs. An ALB needs two AZs.
+- An internet gateway and one public route table.
+- **No NAT gateway.** The instance sits in a public subnet with a public IPv4 address for outbound pulls. Its security group admits nothing from the internet (3.5).
+- No SSH. Operators use **SSM Session Manager** (`aws ssm start-session`), which needs no inbound port and no key pair.
+
+### 3.3 Instance sizing: decide from measured memory on the laptop in phase 0
+
+There is no fixed instance type. `instance_type` is a Terraform variable with no default, chosen from numbers measured on the laptop in phase 0 (foundations and spikes):
+
+1. Bring the laptop cluster up at the full phase with `make demo-up PHASE=7 && make demo-seed`.
+2. Start sampling, every 5 s, into a file:
+
+   ```bash
+   while sleep 5; do
+     date +%T
+     docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' kagent-collab-demo-control-plane
+     free -m | sed -n 2p
+   done > /tmp/kagent-collab-capacity.log
+   ```
+
+3. While it runs, play both scenario scripts in full: the PR script (repo A, repo B, A again, A three times quickly) and the four-button incident script, back to back.
+4. Take the peak node memory and the peak CPU (in cores) from the log.
+5. Add headroom: peak memory × 1.5, plus about 2 GiB for the OS and Docker.
+6. Pick the smallest x86_64 instance type with at least that memory and at least the peak CPU cores seen (rounded up). Avoid burstable types (`t3`), whose CPU credits run out during scenario C's session restores.
+7. Record the numbers and the chosen type in `ai/spikes/capacity.md`.
+
+Other fixed choices:
+
+- Architecture: x86_64, because the kagent, Substrate and harness images are tested there.
+- Sandboxing: gVisor (`ateworker-gvisor`, the default `sandboxClass`) runs on ordinary Nitro instances with its systrap platform, with no nested KVM. The microvm class is not used. The phase-0 gVisor spike on WSL2 also de-risks EC2.
+- Disk: EBS gp3 100 GiB, encrypted, deleted with the instance. It covers kind images (harness images are large), RustFS and the registry.
+
+### 3.4 AMI and bootstrap (user-data)
+
+- **AMI:** Ubuntu 26.04 LTS, the same as the laptop, resolved from Canonical's public SSM parameter `/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id` (Terraform `data "aws_ssm_parameter"`, variable `ami_parameter`).
+- IMDSv2 is required.
+
+The user-data is short and only fetches and runs `deploy/ec2/bootstrap.sh` from the repo, so the logic is versioned and reviewable. The bootstrap, as root:
+
+```bash
+#!/bin/bash
+set -euo pipefail            # no -x: the key must never reach cloud-init-output.log
+# kernel limits for kind (inotify per kind's known issues)
+cat >/etc/sysctl.d/90-kind.conf <<'EOT'
+fs.inotify.max_user_instances=1024
+fs.inotify.max_user_watches=1048576
+EOT
+sysctl --system
+apt-get update
+apt-get install -y docker.io make jq git curl unzip openssl
+usermod -aG docker ubuntu
+systemctl enable --now docker
+# pinned tools, same versions as the laptop (kind 0.33.0, kubectl 1.37.3)
+curl -fsSLo /usr/local/bin/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+curl -fsSLo /usr/local/bin/kubectl https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl
+chmod +x /usr/local/bin/kind /usr/local/bin/kubectl
+curl -fsSL https://get.helm.sh/helm-v3.16.4-linux-amd64.tar.gz | tar -xz -C /tmp && install /tmp/linux-amd64/helm /usr/local/bin/helm
+curl -fsSLo /tmp/awscli.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip && unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install
+# sources
+sudo -iu ubuntu git clone --branch v1.0.1 --depth 1 https://github.com/kagent-dev/kagent /home/ubuntu/kagent
+sudo -iu ubuntu git clone --branch "$REPO_REF" "$REPO_URL" /home/ubuntu/kagent-collab
+cd /home/ubuntu/kagent-collab
+sudo -u ubuntu env USE_SUDO=false KAGENT_INSTALL_DIR=/home/ubuntu/kagent-collab/bin bash /home/ubuntu/kagent/scripts/get-kagent --version v1.0.1
+# model key: SSM SecureString -> the same file the laptop uses, mode 600
+install -d -o ubuntu -m 700 /home/ubuntu/.secrets
+( umask 077; aws ssm get-parameter --region "$AWS_REGION" --name "$KEY_PARAM" --with-decryption \
+    --query Parameter.Value --output text > /home/ubuntu/.secrets/claude-api-key )
+chown ubuntu /home/ubuntu/.secrets/claude-api-key
+sudo -iu ubuntu make -C /home/ubuntu/kagent-collab demo-up demo-seed DEMO_ENV=ec2 KAGENT_SRC=/home/ubuntu/kagent
+```
+
+With `DEMO_ENV=ec2`, `make demo-up` appends `deploy/kind/ec2-ports.yaml` to a temporary copy of `deploy/kind/kind-config.yaml` before `kind create cluster`. It continues the control-plane node entry:
+
+```yaml
+    extraPortMappings:
+    - {containerPort: 30080, hostPort: 30080, listenAddress: "0.0.0.0"}   # kagent-front (kagent UI)
+    - {containerPort: 30090, hostPort: 30090, listenAddress: "0.0.0.0"}   # kagent-collab-public (/ui)
+    - {containerPort: 30300, hostPort: 30300, listenAddress: "0.0.0.0"}   # otel-lgtm-grafana
+```
+
+The API server stays on 127.0.0.1 (`kind-config.yaml`, `apiServerAddress`). No mapping exists for the controller, the edge gateway or MCP.
+
+`DEMO_ENV=ec2` also applies `deploy/overlays/ec2`:
+
+- **NodePort Services:**
+  - `kagent-front-public`: 30080 → `kagent-front:8080`
+  - `kagent-collab-public`: 30090 → `kagent-collab:8090`, HTTP only
+  - `otel-lgtm-grafana`: 30300 → 3000
+- `GF_SERVER_ROOT_URL=https://<demo-host>/grafana/` (from the `demo_host` variable, written to `/etc/kagent-collab/demo-host` by user-data).
+- The UI's `grafanaBaseUrl=https://<demo-host>/grafana`.
+
+The bootstrap takes 20 to 30 minutes. Follow it with:
+
+```bash
+aws ssm start-session --target <instance-id>
+sudo tail -f /var/log/cloud-init-output.log
+```
+
+### 3.5 Security groups: what is never exposed
+
+| SG | Inbound | Outbound |
+| --- | --- | --- |
+| `alb` | TCP 443 and 80 from `allowed_cidr` (default `0.0.0.0/0`: public) | to `host` on 30080, 30090, 30300 |
+| `host` | TCP 30080, 30090, 30300 **from the `alb` SG only** | all (image pulls, api.anthropic.com, SSM) |
+
+Never reachable from outside, by construction:
+
+- The controller's `:8083`: no host mapping, ClusterIP only.
+- MCP: the ALB returns 403 for `/mcp` and `/mcp/*`, which covers both the kagent UI nginx's `/mcp` and the proxy's. The published NodePort reaches the proxy only through the ALB's `/ui` rule.
+- The proxy's `/v1/*` (curl and test API, including `/v1/admin/*`): 403 at the ALB.
+- The Kubernetes API: 127.0.0.1 inside the instance.
+- SSH: no port 22 and no key pair.
+
+One exposure remains and is accepted: the kagent UI's `/api/` and `/a2a/` reach the controller **as the shared owner identity**, because `kagent-front` injects the token. Anyone with the URL is the admin user. That is acceptable for a public, disposable, short-lived account with a capped model key.
+
+### 3.6 ALB, listeners and target groups
+
+One internet-facing ALB on one hostname, routed by path:
+
+| Priority | Condition | Action |
+| --- | --- | --- |
+| 10 | path `/mcp`, `/mcp/*`, `/v1/*` | fixed 403 |
+| 20 | path `/ui`, `/ui/*` | forward to target group `collab` (port 30090, health check `/healthz`) |
+| 30 | path `/grafana`, `/grafana/*` | forward to target group `grafana` (port 30300, health check `/grafana/api/health`) |
+| default | anything else | forward to target group `kagent` (port 30080, health check `/healthz` on `kagent-front`) |
+
+- The visualizer backend is the proxy itself. Every browser-facing proxy path is under `/ui/`: the page, `/ui/api/snapshot`, `/ui/api/events` (SSE), `/ui/api/demo/*`, `/ui/api/kv/*` and `/ui/api/objects/*` ([architecture/ui.md](architecture/ui.md)). One rule covers them.
+- The ALB idle timeout is 3600 s, because the kagent chat and `/ui/api/events` are long-lived SSE streams. `drop_invalid_header_fields = true`.
+- HTTPS on 443 with the owner's `certificate_arn` and policy `ELBSecurityPolicy-TLS13-1-2-2021-06`. Port 80 redirects to 443.
+
+### 3.7 The API key, the stand-up commands and teardown
+
+**The key** goes into SSM Parameter Store as a SecureString, using the AWS-managed `aws/ssm` key, from the laptop file. `file://` makes the CLI read the value from the file, so the key never appears on a command line:
+
+```bash
+export AWS_PROFILE=kagent-demo AWS_REGION=us-east-1
+aws ssm put-parameter --name /kagent-collab/anthropic-api-key --type SecureString \
+  --value "file://$HOME/.secrets/claude-api-key" --overwrite
+```
+
+- The instance role may call `ssm:GetParameter` on that one parameter only.
+- The key never goes into user-data or Terraform state.
+- On the instance the key ends up where it does on the laptop: `~/.secrets/claude-api-key`, then the Secret `kagent-anthropic`.
+
+**Stand-up** (Terraform comes from the ai-sandbox host tooling; don't install it into the repo):
+
+```bash
+cd deploy/ec2/terraform
+terraform init
+terraform apply \
+  -var instance_type=<from 3.3> \
+  -var certificate_arn=<from the owner> \
+  -var demo_host=<from the owner> \
+  -var repo_ref=main
+terraform output
+```
+
+Then open:
+
+- `https://<demo-host>/`: the kagent UI
+- `https://<demo-host>/ui/`: our visualizer
+- `https://<demo-host>/grafana/`: Grafana
+
+**Teardown.** Run this before the account goes away:
+
+```bash
+terraform destroy -var instance_type=<same> -var certificate_arn=<same> -var demo_host=<same>
+aws ssm delete-parameter --name /kagent-collab/anthropic-api-key
+```
+
+Afterwards, rotate or revoke the Anthropic key if it was exposed.
+
+**What `deploy/ec2/terraform/` contains:**
+
+`variables.tf`:
+
+| Variable | Default | What |
+| --- | --- | --- |
+| `region` | `us-east-1` | AWS region |
+| `instance_type` | none (required) | from the phase-0 measurement (3.3) |
+| `certificate_arn` | none (required) | the owner's certificate for `demo_host` |
+| `demo_host` | none (required) | the host name viewers use |
+| `allowed_cidr` | `0.0.0.0/0` | who may reach the ALB; narrow it only if ever needed |
+| `ami_parameter` | `/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id` | Ubuntu AMI SSM parameter |
+| `repo_url`, `repo_ref` | `https://github.com/lago-morph/kagent-collab.git`, `main` | what the bootstrap clones |
+| `key_parameter_name` | `/kagent-collab/anthropic-api-key` | the SSM parameter holding the model key |
+
+`main.tf` resources (all tagged `Name = kagent-collab-demo`):
+
+- `aws_vpc`, `aws_internet_gateway`, two `aws_subnet` (public, two AZs, `map_public_ip_on_launch`), `aws_route_table` with a default route to the gateway, two `aws_route_table_association` (3.2);
+- `aws_security_group` `alb` and `host` with the rules in 3.5;
+- `aws_iam_role` for EC2 with `AmazonSSMManagedInstanceCore` and an inline policy allowing `ssm:GetParameter` on `key_parameter_name` only; `aws_iam_instance_profile`;
+- `data "aws_ssm_parameter"` for the AMI; `aws_instance` with `instance_type`, the `host` SG, the profile, `metadata_options { http_tokens = "required" }`, a 100 GiB encrypted gp3 root volume deleted on termination, and user-data that writes `demo_host` to `/etc/kagent-collab/demo-host`, fetches `deploy/ec2/bootstrap.sh` at `repo_ref` and runs it with `REPO_URL`, `REPO_REF`, `KEY_PARAM` and `AWS_REGION`;
+- three `aws_lb_target_group` (`kagent` 30080, `collab` 30090, `grafana` 30300; health checks as in 3.6) and their `aws_lb_target_group_attachment` to the instance;
+- `aws_lb` (internet-facing, both subnets, the `alb` SG, `idle_timeout = 3600`, `drop_invalid_header_fields = true`);
+- `aws_lb_listener` 443 (HTTPS, `certificate_arn`, default forward to `kagent`) and 80 (redirect to 443);
+- three `aws_lb_listener_rule` on 443: priority 10 fixed 403, 20 forward to `collab`, 30 forward to `grafana` (3.6).
+
+`outputs.tf`: `alb_dns_name` (for the owner's DNS record) and `instance_id`.
+
+Before first use, run `terraform fmt -check` and `terraform validate`.
+
+### 3.8 Cost
+
+The instance line depends on the type chosen in 3.3; check it on the AWS pricing page before stand-up. The rest is small: EBS gp3 100 GiB (~$0.27/day), the ALB (~$0.73/day), three public IPv4 addresses (~$0.36/day), data out of a few GB, and free SSM and Session Manager. The Anthropic spend is separate and capped at about $40 by the key. Destroy the stack as soon as the demo window ends.
+
+## 4. Phase-0 checks this file depends on
+
+Phase 0 is foundations and spikes. From the owner's list, plus deployment-specific checks:
+
+- **Node image.** The cluster comes up on the ai-sandbox image (Kubernetes 1.37.0) with kagent's kind config; kubeadm accepts its feature gates and `runtimeConfig` on 1.37, or the rejected ones are dropped and recorded (2.2).
+- **Trusted-proxy.** `kagent-front` and the proxy with one token: UI chat works, the sidebar lists proxy-created sessions, and the proxy reaches `/readyz` (2.4).
+- **agentgateway.** Path routing of writer Agents to the proxy (it can't route on the A2A body), and the Gateway's Service name (2.5).
+- **Telemetry.** Runtime OTLP through the egress gateway to `collab-collector`, and one coherent trace across proxy-delivered A2A (2.6).
+- **RustFS.** `collab-rustfs-ingress` admits the proxy and `atenet-egress`; a GET presigned against `collab-rustfs.ate-system.svc.cluster.local` downloads from inside a session (measured: it needs the FQDN and the portless Service), and a base64-encoded tarball posted with `wget --post-file` to the proxy's claim URL uploads from inside a session (2.7).
+- **gVisor.** It works on WSL2, and a session starts, quiesces and resumes. The same check runs on EC2 at the first stand-up.
+- **Reasoning.** `MAX_THINKING_TOKENS` takes effect in the Claude harness with Haiku (2.9).
+- **Capacity.** Measure peak memory and CPU with the method in 3.3; it updates 2.12 and picks the EC2 instance type.
