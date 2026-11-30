@@ -17,7 +17,7 @@ PROXY_IMAGE ?= kagent-collab:$(GIT_SHA)
 
 export CLUSTER KUBECONFIG_FILE KIND_NODE_IMAGE MODEL_KEY_FILE PROXY_IMAGE PHASE
 
-.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed
+.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed ui-e2e
 
 help: ## list the targets
 	@grep -E '^[a-z/-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
@@ -44,6 +44,12 @@ ui-test: ui/node_modules/.yarn-state.yml ## ui-component tier: Vitest component 
 	$(TOOL) yarn test:component
 	$(TOOL) yarn build
 	$(TOOL) playwright node_modules/.bin/playwright test
+
+# Runs from ui/ in the Playwright image; NODE_PATH lets test/ui-e2e resolve
+# @playwright/test from ui/node_modules. Needs the cluster up and the port-forwards.
+ui-e2e: ui/node_modules/.yarn-state.yml ## ui-e2e tier: Playwright (Chrome) against the live cluster $(CLUSTER); PHASE=n
+	$(TOOL) playwright env NODE_PATH=$(CURDIR)/ui/node_modules UI_E2E_PHASE=$(PHASE) \
+	  node_modules/.bin/playwright test -c $(CURDIR)/test/ui-e2e/playwright.config.ts
 
 proxy-image: ## build kagent-collab:<git-sha> with plain docker build
 	docker build \

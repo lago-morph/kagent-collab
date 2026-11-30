@@ -7,6 +7,7 @@ bin/
 internal/admin/uidist/*
 !internal/admin/uidist/.gitkeep
 test/e2e/out/
+test/ui-e2e/out/
 
 # UI
 ui/node_modules
