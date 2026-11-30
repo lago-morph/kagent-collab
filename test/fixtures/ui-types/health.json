@@ -1,0 +1,28 @@
+{
+  "epoch": "0123456789abcdef",
+  "ok": false,
+  "grafanaBaseUrl": "http://localhost:3000/grafana",
+  "checks": {
+    "agentgateway": {
+      "ok": true,
+      "checkedAt": "2026-11-30T17:04:11.123Z"
+    },
+    "collector": {
+      "ok": true,
+      "checkedAt": "2026-11-30T17:04:11.123Z"
+    },
+    "controller": {
+      "ok": true,
+      "checkedAt": "2026-11-30T17:04:11.123Z"
+    },
+    "otelLgtm": {
+      "ok": false,
+      "detail": "GET http://otel-lgtm.observability.svc:3000/grafana/api/health: 503 Service Unavailable",
+      "checkedAt": "2026-11-30T17:04:11.123Z"
+    },
+    "proxy": {
+      "ok": true,
+      "checkedAt": "2026-11-30T17:04:14.456Z"
+    }
+  }
+}
