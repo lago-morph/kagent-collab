@@ -50,7 +50,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | actor JWT | Substrate-minted token injected by the egress gateway. `sub` = `actor/<atespace>/session-<uuid>` |
 | `kagent-collab`, `kagent-agent-info` | The two audiences on the proxy's RemoteMCPServer `actorJwt`: the proxy verifies the first, kagent's `ResolveAgentIdentity` the second |
 | Principal | The resolved caller: session ID, actor UID, Agent `{namespace, name, uid, labels}`, runtime revision |
-| owner identity | The user the proxy acts as on controller calls, the same as the kagent UI's. trusted-proxy: the shared JWT from Secret `kagent-collab-identity` (`iss: kagent-collab-demo`, `sub: admin@kagent.dev`). insecure: `X-User-Id: admin@kagent.dev` |
+| owner identity | The user the proxy acts as on controller calls, the same as the kagent UI's. The proxy sends the shared trusted-proxy JWT from Secret `kagent-collab-identity` (`iss: kagent-collab-demo`, `sub: admin@kagent.dev`). There is no insecure mode |
 | owner lookup shim | `ListSessions{all_creators, agent}` matched on session ID. The only shim |
 | `short_id` | First 8 hex characters of a session UUID. KV key prefix in scenario A |
 
@@ -125,6 +125,7 @@ The kagent harness also gives every session its own built-in tools, which are no
 | `kagent-front` | nginx trusted-proxy front for the kagent UI and `/ui`. Injects the shared JWT. Not a login |
 | Secret `kagent-collab-identity` | Key `token`: the shared unsigned owner JWT, used by `kagent-front` and the proxy |
 | Gateway `kagent-edge` | agentgateway front door for external A2A (:8080) |
+| AgentgatewayPolicy `kagent-edge-tracing` | Turns on agentgateway's tracing for Gateway `kagent-edge` (`spec.frontend.tracing`), exporting OTLP to `collab-collector` by FQDN. From phase 0; its spans are required in the phase-0 trace check |
 | HTTPRoute `collab-writers` | `/agents/kagent/<writer>` → `kagent-collab:8090` |
 | HTTPRoute `kagent-a2a` | the rest of `/agents/` → `kagent-controller:8083` |
 | RemoteMCPServer `collab` | The proxy's MCP server for agents. `actorJwt.audiences: [kagent-collab, kagent-agent-info]` |
@@ -132,18 +133,18 @@ The kagent harness also gives every session its own built-in tools, which are no
 | Harness `kagent-default` | kagent's own kagent harness (Go ADK runtime, image `golang-adk`), rendered by `kagent install`. Every demo Agent uses it; we create no Harness of our own |
 | Service `collab-rustfs` (ns `ate-system`) | Our own Service in front of RustFS: port 80 → targetPort 9000, selector `app=rustfs`. The proxy presigns against `http://collab-rustfs.ate-system.svc.cluster.local` with no port, because the egress gateway strips the port from `Host` (SigV4 then fails with 403) and short names don't resolve in the sandbox |
 | EgressPolicy `collab-rustfs` | Origin `http://collab-rustfs.ate-system.svc.cluster.local`: lets sessions reach RustFS for download claim checks. Used by `pr-reviewer` and the responders (phase 5, objects); uploads go to the proxy, so the specialists don't need it |
-| NetworkPolicy `collab-rustfs-ingress` (ns `ate-system`) | Lets the egress gateway (`atenet-egress` pods) and namespace `kagent` (the proxy and the seed Job) reach RustFS on 9000. Confirmed necessary in phase 0 |
+| NetworkPolicy `collab-rustfs-ingress` (ns `ate-system`) | Lets the egress gateway (`atenet-egress` pods) and namespace `kagent` (the proxy and the seed Job) reach RustFS on 9000. Confirmed necessary in the phase-0 spikes; applied from phase 5 (objects), like Service `collab-rustfs`, EgressPolicy `collab-rustfs` and Secret `collab-rustfs-credentials` |
 | `A2A-Version: 1.0` | HTTP header the proxy sends on every A2A call to the controller. Without it the controller answers `-32009 VERSION_NOT_SUPPORTED` |
 | busy signal | JSON-RPC error `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once when the target session is running a task. The queue's only retry signal |
 | Secret `collab-rustfs-credentials` | RustFS credentials for the proxy and the seed Job |
 | Job `collab-demo-seed`, ConfigMap `collab-demo-objects` | `make demo-seed` object seeding |
 | `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans |
 | `otel-lgtm` (ns `observability`) | Grafana all-in-one: Tempo, Loki, Prometheus, Grafana |
-| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; older docs say `kagent-collab-demo`, which this name replaces ([plans/phase-0.md](plans/phase-0.md)). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
+| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; the old name `kagent-collab-demo` is retired ([plans/phase-0.md](plans/phase-0.md) §9). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
 
 ## Telemetry names
 
-The visualizer is driven by the proxy's own live event stream, because every send, reply, channel delivery, queue change, KV change, claim check and denial passes through the proxy. Traces are not real time, so they are never the animation source. Traces and central logs are for debugging, and the UI links to Grafana. Only where the proxy lacks a fact may the live view use logs, then traces; the phase-0 check found no such widget needed (turns the proxy did not start are not shown). Content capture is off; message text always comes from the messages the proxy forwards.
+The visualizer is driven by the proxy's own live event stream, because every send, reply, channel delivery, queue change, KV change, claim check and denial passes through the proxy. Traces are not real time, so they are never the animation source. Traces and central logs are for debugging, and the UI links to Grafana. Only where the proxy lacks a fact may the live view use logs, then traces; the phase-0 widget map found no such widget needed (turns the proxy did not start are not shown), and the live check at the phase 3 (channels) test gate confirms it. Content capture is off; message text always comes from the messages the proxy forwards.
 
 | Name | Kind |
 | --- | --- |
@@ -163,7 +164,7 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | --- | --- | --- |
 | `policy.mode.{a2a,channel,kv,object}` | `open` | policy |
 | `identity.{issuer, caFile, audience, clockLeeway, cacheTTL, controllerTimeout}` | `https://idp.ate-system.svc`, —, `kagent-collab`, 30s (60s on WSL), 60s, 5s | identity |
-| `owner.{mode, tokenFile, user}` | `trusted-proxy`, Secret mount, `admin@kagent.dev` | identity |
+| `owner.tokenFile` | Secret mount `/etc/collab/identity/token` | identity |
 | `kagent.controllerAddr` | `kagent-controller.kagent:8083` | identity, a2a |
 | `mcp.{tools, callTimeout, maxRequestBytes}` | per phase, 25s, 1 MiB | MCP layer |
 | `a2a.queue.retryInterval`, `a2a.queue.warnDepth` | 3s, 20 | a2a |

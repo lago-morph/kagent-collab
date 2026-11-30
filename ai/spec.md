@@ -146,7 +146,7 @@ There is no tool for replying: an agent's final answer to a message is its reply
 
 Every tool call carries the session's Substrate actor JWT. The proxy verifies it with a port of kagent's own verifier (`go/core/internal/substrate/actor_jwt.go`). It then asks kagent which Agent the session belongs to, using `AgentIdentityService/ResolveAgentIdentity` on the controller at `kagent-controller.kagent:8083`, which returns namespace, name, UID and labels. Agents never hold credentials of their own, and identity always comes from the platform.
 
-For sessions it creates, the proxy acts as the same user the kagent UI uses (`admin@kagent.dev` in insecure mode). Everyone shares that one identity, there are no tenants, and name prefixes avoid clashes. Proxy-created sessions get readable names, so they make sense in the kagent sidebar. The proxy tries `trusted-proxy` auth first and falls back to `insecure`. Details are in [architecture/identity.md](architecture/identity.md).
+For sessions it creates, the proxy acts as the same user the kagent UI uses (`admin@kagent.dev`). Everyone shares that one identity, there are no tenants, and name prefixes avoid clashes. Proxy-created sessions get readable names, so they make sense in the kagent sidebar. kagent runs in `trusted-proxy` auth mode, and the proxy sends the same shared token as the UI; there is no insecure fallback. Details are in [architecture/identity.md](architecture/identity.md).
 
 ### 3.2 Async A2A with automatic replies
 
@@ -217,7 +217,7 @@ The visualizer's buttons call the same external entry inside the proxy, so every
 
 Every send, reply, channel delivery, queue change, KV change, claim check and denial passes through the proxy. So the proxy keeps its own record of all of it and streams it live to the visualizer. Everything the visualizer shows as a message is a real message that passed through the proxy, and its text comes from that message, never from traces or logs. Content capture in kagent's telemetry stays off.
 
-Traces and logs are still collected from day one, by a Grafana `otel-lgtm` stack in the cluster, so nobody reads pods one by one. A chain of session to session to reply, including channel fan-out, appears as one trace. kagent already propagates trace context, and the proxy adds its own spans. Traces are not real time, so they are for debugging and for the visualizer's "Trace" links into Grafana, not for animating the view. A phase-0 check confirms that the proxy's own events cover every widget; only where the proxy lacks a fact would the live view look at logs, then traces. Details are in [architecture/observability.md](architecture/observability.md) and [architecture/ui.md](architecture/ui.md).
+Traces and logs are still collected from day one, by a Grafana `otel-lgtm` stack in the cluster, so nobody reads pods one by one. A chain of session to session to reply, including channel fan-out, appears as one trace. kagent already propagates trace context, and the proxy adds its own spans. Traces are not real time, so they are for debugging and for the visualizer's "Trace" links into Grafana, not for animating the view. A check confirms that the proxy's own events cover every widget (a written map in phase 0, a live run at the phase 3 (channels) test gate); only where the proxy lacks a fact would the live view look at logs, then traces. Details are in [architecture/observability.md](architecture/observability.md) and [architecture/ui.md](architecture/ui.md).
 
 ## 4. The scenarios
 
@@ -286,14 +286,14 @@ Each phase adds to the one before and ends with end-to-end acceptance tests agai
 - Spikes and checks:
   - `trusted-proxy` auth with the UI and the proxy;
   - `ResolveAgentIdentity` over h2c on :8083;
-  - RustFS presigned downloads from inside a session (measured: works), and uploads through the proxy;
-  - the proxy's own events cover every visualizer widget;
-  - trace continuity across proxy-delivered A2A;
+  - RustFS presigned downloads from inside a session (measured: works), and uploads through the proxy (the RustFS wiring joins the deployment in phase 5 (objects));
+  - the proxy's own events cover every visualizer widget (a written map now; the live check at the phase 3 (channels) test gate);
+  - trace continuity across proxy-delivered A2A, including agentgateway's spans (the full chain with `a2a_send` and replies in phase 1 (A2A));
   - gVisor on WSL2;
   - `CreateSession` followed by `SendMessage`;
   - how a busy session is detected, and how quickly `GetTask` shows the end of its turn;
   - kagent's kind feature gates on Kubernetes 1.37;
-  - the cluster's peak memory during both scenarios, to size the EC2 instance.
+  - the cluster's peak memory during both scenarios, to size the EC2 instance (measured in phase 5 (objects), when both full scenarios exist).
 - At the end: a session calls `collab_whoami` and sees its own Agent and session, the trace shows in Grafana, and `/ui` loads.
 
 **Phase 1: A2A.**

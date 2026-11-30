@@ -18,7 +18,7 @@ Source facts are cited from kagent v1.0.1 (`/tmp/ref/kagent`) and Substrate v1.0
  agent runtimes (Substrate actors, kagent harness)  --OTLP HTTP-->+
  kagent-controller                                   --OTLP gRPC-->|
  collab proxy (traces, logs, metrics)                --OTLP gRPC-->|    collab-collector     --OTLP-->  otel-lgtm
- agentgateway (traces, if its tracing works)         --OTLP gRPC-->|  (otelcol-contrib,                 Tempo / Loki / Prometheus
+ agentgateway (traces, AgentgatewayPolicy)          --OTLP gRPC-->|  (otelcol-contrib,                 Tempo / Loki / Prometheus
  Substrate components (actor events)  --stdout or OTLP-->          |   DaemonSet)                       Grafana :3000
  every pod's stdout/stderr (/var/log/pods)    --filelog-->         +
 ```
@@ -90,7 +90,7 @@ Substrate's `otel.*` values (`charts/substrate/values.yaml`) are left as `kagent
 
 ### agentgateway
 
-agentgateway fronts external A2A from clients other than the visualizer. Its tracing is configured to export to `collab-collector:4317`, and it must propagate `traceparent`. Spike S-OBS-1 checks both. The demo controls do not pass through agentgateway (they call the proxy's external entry in-process), so `demo.action/*` is always the root of a button press.
+agentgateway fronts external A2A from clients other than the visualizer. Its tracing is configured from phase 0 (owner decision, 2026-11-30) with AgentgatewayPolicy `kagent-edge-tracing` on Gateway `kagent-edge` (`spec.frontend.tracing`, exporting to `collab-collector` by FQDN; YAML in [deployment-spec.md](../deployment-spec.md) 2.5). It starts a trace for a request without `traceparent` and continues an incoming one, and it propagates `traceparent` upstream. Its spans are required in S-OBS-1 and in the phase-0 trace check. The demo controls do not pass through agentgateway (they call the proxy's external entry in-process), so `demo.action/*` is always the root of a button press.
 
 ### Central logs for all pods
 
@@ -216,7 +216,7 @@ The live view is a **view model held in the proxy** (`internal/liveview`), fed o
 
 KV values are not in telemetry (kv-store.md), so the view refetches the store on each KV change.
 
-Facts the proxy lacks: only turns it did not start (above), which are not shown. If the phase-0 check S-OBS-7 finds another gap, use logs first, then traces, and name the case here.
+Facts the proxy lacks: only turns it did not start (above), which are not shown. If check S-OBS-7 finds another gap, use logs first, then traces, and name the case here.
 
 The view model is in memory and bounded. It keeps the last 2,000 edges and messages, and all sessions seen since the proxy started. A proxy restart clears it, which is acceptable. Grafana deep links reach anything older.
 
@@ -230,19 +230,19 @@ The UI opens these as deep links in a new tab:
 
 ## Phase-0 spike: trace continuity and live-view coverage
 
-Run in phase 0 (foundations and spikes) on the laptop kind cluster after `kagent install`, otel-lgtm, the collector and a proxy skeleton with `demo.action/*`, a minimal `a2a.enqueue/deliver` and the task watcher. Use two kagent-harness test Agents (`echo-a`, `echo-b`, Harness `kagent-default`). `echo-a`'s prompt says: call `a2a_send` to `echo-b`, then answer with what came back. Record results in `ai/spikes/observability.md`.
+Run in phase 0 (foundations) on `kagent-collab-p0` after `kagent install`, otel-lgtm, the collector, agentgateway with its tracing policy, and a proxy skeleton with the minimal external entry, `a2a.enqueue/deliver` and the task watcher. Phase 0 has no demo buttons, so a request through the proxy's external entry plays the demo action. Use the kagent-harness test Agents `echo-a` and `echo-b` (Harness `kagent-default`). Record results in `ai/spikes/observability.md`. The owner moved two parts later (2026-11-30, bead `kc-ef8.2`): the full S-OBS-2 chain runs in phase 1 (A2A) (bead `kc-dtf.6`), and the live S-OBS-7 check at the phase 3 (channels) test gate (bead `kc-fd5.6`).
 
 | ID | Test | Pass criteria |
 | --- | --- | --- |
-| S-OBS-1 | Export reachability. Controller, runtime (from inside a Substrate actor through egress), proxy and agentgateway each export to `collab-collector`. | Spans from each `service.name` are visible in Tempo within 10 s. The runtime spans include `a2a.request` and `invoke_agent echo_a` (the ADK writes hyphens as underscores), with `gen_ai.conversation.id` equal to the session ID (measured on the kagent harness: every runtime span carries it). agentgateway spans are optional: record yes or no. |
-| S-OBS-2 | Trace continuity across proxy-delivered A2A. One `demo.action` -> echo-a -> `a2a_send` -> echo-b -> automatic reply -> echo-a -> automatic reply to the proxy. Note whether `mcp.tool/a2a_send` got `parent_source=header`. | All spans, both sessions and both of echo-a's turns, are in **one** trace ID in Tempo, with no orphan roots, in 5 of 5 runs. |
+| S-OBS-1 | Export reachability. Controller, runtime (from inside a Substrate actor through egress), proxy and agentgateway each export to `collab-collector`. | Spans from each `service.name` are visible in Tempo within 10 s. The runtime spans include `a2a.request` and `invoke_agent echo_a` (the ADK writes hyphens as underscores), with `gen_ai.conversation.id` equal to the session ID (measured on the kagent harness: every runtime span carries it). agentgateway spans are **required**: a request through `kagent-edge` gives an agentgateway span that parents the controller's spans. |
+| S-OBS-2 | Trace continuity across proxy-delivered A2A. **Phase 0 form:** one external-entry request -> echo-a's turn -> its `collab_whoami` call; note whether `mcp.tool/collab_whoami` got `parent_source=header`. **Full form, phase 1 (A2A):** one `demo.action` -> echo-a -> `a2a_send` -> echo-b -> automatic reply -> echo-a -> automatic reply to the proxy; note `parent_source` on `mcp.tool/a2a_send`. | All spans (phase 0: the proxy root, delivery, controller, runtime turn and MCP span; phase 1: both sessions and both of echo-a's turns) are in **one** trace ID in Tempo, with no orphan roots, in 5 of 5 runs. |
 | S-OBS-3 | Turn-end lag. Compare the task watcher's `collab.turn.ended` with the end of the runtime's `a2a.request` span, which spans the whole segment. | Measured; the watcher's lag is about the 2 s poll interval. |
 | S-OBS-6 | Central logs. Loki has controller, proxy, agentgateway, Substrate and actor (worker pod) lines. JSON lines with `trace_id` join their trace in Grafana. | `{k8s_namespace_name="kagent"}` and an actor-label query both return lines. A proxy line links to its trace. |
-| S-OBS-7 | Live-view coverage. Run both scenario scripts and check that the proxy's own events cover every widget in [ui.md](ui.md) §"Widget data sources". | Every widget updates from the proxy's events alone. Any gap is named here with its source (logs first, then traces). |
+| S-OBS-7 | Live-view coverage. Phase 0: a written map of every widget in [ui.md](ui.md) §"Widget data sources" to the `liveview.Sink` call that feeds it and the phase that emits it. Phase 3 (channels) test gate: run both scenario scripts and check that the proxy's own events cover every widget (object widgets again in phase 5 (objects)). | Every widget updates from the proxy's events alone. Any gap is named here with its source (logs first, then traces). |
 
 (S-OBS-4, tap latency, and S-OBS-5, content capture, were dropped: there is no tap and content capture is off.)
 
-All five must pass. If one fails, the spike records where and the owner decides; there is no fallback path.
+All five must pass, each in the phase that runs it. If one fails, the spike records where and the owner decides; there is no fallback path.
 
 ## Integration tests for this component
 

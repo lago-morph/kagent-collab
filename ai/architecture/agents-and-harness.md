@@ -240,7 +240,7 @@ specialist replies arrive later as kind=reply messages (each wakes the session, 
 Manifest and wiring (integration, real cluster, no model calls needed):
 - All manifests pass `kubectl apply --dry-run=server` against kagent v1.0.1 CRDs.
 - Each Agent reaches `Ready=True`, `EgressPoliciesApplied=True` (the Agents with `collab-rustfs`, from phase 5 (objects)), and no warnings about the tool filter (the kagent harness compiler emits none).
-- `RemoteMCPServer collab` is `Ready` and its `status.discoveredTools` includes every tool named in any Agent.
+- `RemoteMCPServer collab` is `Accepted=True` with reason `DiscoveryDisabled`: with `actorJwt` set, kagent never discovers its tools centrally (`remotemcpserver/reconciler.go`; seen in the phase-0 spike export), so nothing waits for `status.discoveredTools`. Each session lists the tools at run time; `P0/whoami` proves the tool is reachable.
 - Every annotation parses with the policy parser (`policy.md`); an invalid one shows up as `collab.policy.invalid`.
 - Reasoning is off: the `generate_content` spans of a turn report `gen_ai.usage.reasoning.output_tokens` = 0.
 - `ask_user` is not offered: the tool list on the model request has no `ask_user`, and has exactly the Agent's `collab` tools plus the six other built-ins. A probe prompt that asks the agent to list its tools is the check.

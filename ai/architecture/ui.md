@@ -294,7 +294,7 @@ ui-spec.md decides which panels show in which phase. The UI reads `snapshot.phas
 
 ## Widget data sources
 
-Every ui-spec widget is fed by the proxy's own events. The phase-0 check S-OBS-7 (observability.md) confirms this for each widget.
+Every ui-spec widget is fed by the proxy's own events. Check S-OBS-7 (observability.md) confirms this for each widget: a written map in phase 0, then a live run on both scenarios at the phase 3 (channels) test gate.
 
 | ui-spec widget | Source (proxy) |
 | --- | --- |
