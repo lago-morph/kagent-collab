@@ -13,7 +13,7 @@ The MCP layer owns tool schemas, argument parsing, name resolution, result shapi
 - Register the tools enabled by config, with JSON schemas and model-facing descriptions.
 - Validate arguments against the schemas, and resolve `ns/name` or bare names.
 - Call the owning component, and shape its result or error into the MCP result.
-- Bound each call's time so it returns inside the harness's MCP timeout.
+- Bound each call's time so it returns inside the harness's MCP timeout. The kagent harness uses the RemoteMCPServer's `timeout` (30 s, [agents-and-harness.md](agents-and-harness.md)) as its MCP client timeout (`adkconfig/mcp.go:36-38`), so `mcp.callTimeout` (25 s) stays below it.
 - Open the `mcp.tool/<name>` span for each call.
 
 ## Transport

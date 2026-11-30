@@ -2,6 +2,8 @@
 
 Measured on the laptop sandbox (WSL2, kernel 6.18.58.1-microsoft-standard-WSL2) on 2026-11-29. Cluster `kagent-collab-dev`, created with the ai-sandbox image (`kindest/node:v1.37.0`) and kagent's `scripts/kind/kind-config.yaml`. Beads: epic `kc-1jk`.
 
+The demo has since switched to the kagent harness (bead `kc-5yj.14`). Rows below that name the Claude harness (its image tools, `MAX_THINKING_TOKENS`, fragmented replies, the cost hint) are history; the kagent-harness results are in the last two sections.
+
 | Spike | Result |
 | --- | --- |
 | Kubernetes 1.37.0 with kagent's kind config (feature gates ClusterTrustBundle, ClusterTrustBundleProjection, PodCertificateRequest; `certificates.k8s.io/v1beta1`) | **Pass.** The cluster was ready in 16 s. |
@@ -57,6 +59,39 @@ Same cluster, same Anthropic ModelConfig (`claude-haiku-4-5`) and the same tests
 | Load, 10 concurrent sessions with a 40 s bash call | all completed; node 5.84 → **6.26 GiB** (+0.42); CPU spike about 5.5 cores at start | all completed; 5.67 → 7.11 GiB (+1.44) |
 
 Doc impact: see [harness-swap-doc-impact.md](harness-swap-doc-impact.md).
+
+## Phase-0 checks re-run on the switched config (bead `kc-5yj.14`, 2026-11-30)
+
+The demo now uses the kagent harness ([../owner-decisions.md](../owner-decisions.md), "Harness and model"). Cluster `kagent-collab-dev`, switched to the documented config:
+- `echo-a` and `echo-b` moved to Harness `kagent-default` and the new ModelConfig `collab-haiku` (Anthropic `claude-haiku-4-5`, `stream: false`); image `golang-adk@sha256:d3b1151d…`;
+- `config.runtimeDefaults.builtinTools.disableAskUser: true` (kagent Helm values, with the key re-supplied from `~/.secrets/claude-api-key`);
+- controller and runtime telemetry pointed at `collab-collector` as in `deployment-spec.md` §2.3 (the spike cluster had sent straight to otel-lgtm), and `collab-collector` given the `transform/drop_tool_payloads` processor.
+
+The proxy, the fake controller and `/ui` don't exist yet, so the checks that need them can't run (listed at the end). Every check below ran against the real controller and real Haiku.
+
+| Check | Result |
+| --- | --- |
+| Agents compile on `kagent-default` | **Pass.** Both reach `Ready=True` (Accepted, EgressPoliciesApplied, ResolvedRefs, Compatible, golden snapshot ready); no warning Events. |
+| Haiku turn, new session plus a one-line answer (4 runs, `echo-a`) | **Pass, 1.47–1.83 s.** 1 artifact of 1 text part ("51"); `status.message` empty. |
+| `CreateSession` (gRPC h2c on :8083, trusted-proxy bearer), then `SendMessage` to it | **Pass.** `CreateSession` 31–41 ms (3 runs); `SendMessage` accepted in 0.58 s; the turn finished 1.6 s after the send. |
+| Busy session and turn end | **Pass.** A second send during a running turn got `-32004` "resource conflict", `UNSUPPORTED_OPERATION`, in 0.01 s. After the turn ended, a send to the same (quiesced) session completed in 1.14 s. |
+| `ask_user` disabled | **Pass.** Asked to list its tools, the agent named exactly `read_file, write_file, edit_file, list_files, grep_file, bash`. Asked to use `ask_user`, it said it has no such tool and the task ended `COMPLETED`, not `input-required`. |
+| Reasoning | **Off, as documented.** Every `generate_content claude-haiku-4-5` span has `gen_ai.usage.reasoning.output_tokens` = 0. |
+| Tools in the image, run through the `bash` tool | **Pass.** `wget`, `tar`, `gzip`, `base64`, `sha256sum`, `git` present; `curl`, `python3` missing; uid 65532; cwd `/data/workspace`, writable. |
+| Reply shape with a tool call | 3 artifacts: [text + `data`], [`data`], [text] (or [`data`], [`data`], [text] when the model writes no text first). The `data` parts carry metadata `kagent.dev/a2a/part-type` `function_call` (`{id, name, args}`) and `function_response` (`{id, name, response}`). |
+| Presigned RustFS GET in a session (busybox `wget -O`, `collab-rustfs` port 80) | **Pass**, 5.3 s turn. The object landed under `/data/workspace/context/spike/` with the expected content. |
+| base64 upload with `wget --post-file` | **Pass**, 5.8 s turn. 300 KB of random data, tarred and base64-encoded, arrived as **405,661 bytes with a matching sha256** (`Content-Type: application/base64`). base64 is still needed: same BusyBox `wget`. |
+| Actor JWT on MCP calls (RemoteMCPServer `spike-collab`, echo server) | **Pass.** ES256, `kid` 1, `iss` `https://idp.ate-system.svc`, `sub` `actor/kagent/session-<uuid>`, `aud` `[kagent-agent-info, kagent-collab]`, claim `actor.ate.dev`, 900 s lifetime, `nbf` = `iat` − 300 s. The placeholder bearer never reached the server. |
+| Trace continuity, caller → controller → runtime | **Pass.** One trace from the caller's `traceparent`, 36 spans, no orphan root: controller `POST /agents/` → `SendMessage` → runtime `a2a.request` (`gen_ai.agent.id` `kagent/echo-b`) → `invoke_agent echo_b` → `generate_content claude-haiku-4-5` (→ `anthropic.messages.create`) and `execute_tool bash`. `gen_ai.conversation.id` is on every runtime span. |
+| Tool arguments and results kept out of Tempo | **Pass after the fix.** Before: `execute_tool bash` carried `gcp.vertex.agent.tool_call_args` `{"command":"echo traced"}` and `tool_response` in Tempo, because the runtime exported straight to otel-lgtm. After routing through `collab-collector` with `transform/drop_tool_payloads`: 0 such attributes. |
+| Task-store writes with `stream: false` | 6 `UpdateTask` calls for a turn with one tool call (16 for "Say hi" with `stream: true` in the analysis). |
+| Central logs | **Pass.** Loki returns lines for `k8s_namespace_name` `kagent`, `ate-system` and `agentgateway-system` in the last 10 minutes. |
+| Load: 10 concurrent new sessions, each a 40 s `bash` call (`echo-b`, `collab-haiku`) | **Pass.** All 10 `COMPLETED` in 44.5–47.7 s. Node memory 6.28 GiB idle → **6.66 GiB peak (+0.38 GiB)**; CPU peak 3.8 cores at session start and again at turn end, about 0.6 otherwise. Matches the analysis (+0.42 GiB). |
+
+Not run, and why:
+- **`P0/proxy-ready`, `P0/whoami`, `P0/create-then-send` through the proxy, `P0/telemetry` proxy spans, S-OBS-2 across proxy-delivered A2A, S-OBS-3, S-OBS-7, `ui-e2e: P0/system-view`, `P0/fake-fidelity`:** the collab proxy, the fake controller and `/ui` are not built yet (no code in the repo). They run when phase 0 (foundations) is built.
+- **`ResolveAgentIdentity` with a session's forwarded token:** not re-run. Replaying a captured session JWT from this host was refused by the session's permission policy. The call is controller-side and harness-independent, and the token it takes has the same claims on the kagent harness (row above), so the earlier pass stands.
+- **trusted-proxy UI check:** harness-independent, not re-run.
 
 ## Still open
 

@@ -23,7 +23,7 @@ Everything we add lives in namespace `kagent`, unless a row says otherwise.
 | Edge gateway | Gateway `kagent-edge` (agentgateway), listener on 8080 | HTTPRoutes `collab-writers` and `kagent-a2a`. |
 | MCP wiring | RemoteMCPServer `collab` | |
 | Model | ModelConfig `collab-haiku` | Anthropic, `claude-haiku-4-5`. |
-| Harness | Harness `collab-claude` | Claude harness, low reasoning. |
+| Harness | Harness `kagent-default` | kagent harness (Go ADK), rendered by `kagent install`; we create no Harness. Reasoning off. |
 | Model key | Secret `kagent-anthropic`, key `ANTHROPIC_API_KEY` | Created by `kagent install`. |
 | Object bucket | `kagent-collab` on the bundled RustFS | |
 | RustFS credentials | Secret `collab-rustfs-credentials` | Copied from `ate-system/kagent-rustfs-credentials`. |
@@ -137,7 +137,7 @@ Don't run kagent's `make use-kind-cluster`, which merges into `~/.kube/config`. 
 4. the bundled Postgres;
 5. atelet;
 6. Substrate, including RustFS at `rustfs.ate-system.svc:9000` with the `ate-snapshots` bucket;
-7. kagent, with the WorkerPool `kagent-default` and the Harnesses `kagent-default`, `codex-default` and `claude-default`.
+7. kagent, with the WorkerPool `kagent-default` and the Harnesses `kagent-default`, `codex-default` and `claude-default`. The demo Agents **depend on** Harness `kagent-default` existing (confirmed in phase 0).
 
 Verified facts that shape the commands:
 
@@ -183,7 +183,11 @@ config:
       traces:  { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/traces,  protocol: http/protobuf }
       metrics: { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/metrics, protocol: http/protobuf }
       # content capture stays off: message and review text never go into telemetry
+    builtinTools:                  # kagent harness built-ins, cluster-wide (no per-Agent switch)
+      disableAskUser: true         # ask_user would park a turn in input-required with nobody to answer
 ```
+
+- `builtinTools` must live in this values file, because a bare `helm upgrade` is not allowed (below) and would reset it. It is cluster-wide, so it also applies to any other kagent-harness Agent on the cluster. `disableBash` stays `false`: claim checks run through the `bash` tool.
 
 Install. The key goes from the file into the environment of one process, never onto a command line. `$(<file)` is a bash builtin, so no `cat` process appears in `ps`:
 
@@ -333,6 +337,7 @@ Everything is in namespace `observability`; the manifests are in `deploy/manifes
   - Service `collab-collector` ports: 4317 (gRPC), 4318 (HTTP), 13133 (health).
   - ServiceAccount with a ClusterRole for `k8sattributes`: `get`, `list` and `watch` on `pods`, `namespaces` and `replicasets` (apps).
   - Exports to `otel-lgtm:4317` only. The visualizer does not read telemetry; it is driven by the proxy's own events.
+  - Its traces pipeline runs `transform/drop_tool_payloads`, which deletes the tool arguments and results the kagent harness records on spans whatever the capture setting (`architecture/observability.md`).
 - **Producers**: the controller (`kagent-values.yaml`, 2.3), the proxy (its config, `architecture/observability.md`) and agentgateway (2.5) send OTLP gRPC to `collab-collector.observability.svc:4317`. The runtimes run inside the sandbox, so they use the FQDN over OTLP HTTP, `http://collab-collector.observability.svc.cluster.local:4318/v1/<signal>` (`http/protobuf`): measured in phase 0, short names don't resolve there and the export fails silently.
   - The endpoint must be a DNS name.
   - The kagent compiler adds a runtime's OTLP endpoint to that runtime's egress destinations (`docs/architecture/telemetry.md`, "Enabling export"), so sessions reach the collector through the Substrate egress gateway.
@@ -444,26 +449,12 @@ spec:
   model: claude-haiku-4-5
   apiKeySecret: kagent-anthropic          # created by kagent install
   apiKeySecretKey: ANTHROPIC_API_KEY
----
-apiVersion: api.kagent.dev/v1alpha3
-kind: Harness
-metadata: {name: collab-claude, namespace: kagent}
-spec:
-  claude: {}
-  env:
-  - {name: MAX_THINKING_TOKENS, value: "1024"}   # low reasoning; phase 0 checks Claude Code honours it
-  substrate:
-    workerPoolRef: {name: kagent-default}
-    snapshotPolicy: {location: s3://ate-snapshots/kagent/}
+  stream: false                           # one task-store write per turn (kagent #3328); the reply is 1 part either way
 ```
 
-Why low reasoning lives on the Harness:
+There is no Harness manifest: the Agents use kagent's own `kagent-default`. There is no reasoning setting either: the kagent harness sends no `thinking` to Anthropic (`go/adk/pkg/models/anthropic_adk.go`), so reasoning is off.
 
-- The kagent Claude compiler rejects every Anthropic ModelConfig option except `baseUrl` (`go/core/internal/translator/claude/compiler.go`), and passes only `--model` to Claude Code.
-- So the ModelConfig carries the model and the key, and the Harness carries the reasoning level. Each is a one-line change.
-- `MAX_THINKING_TOKENS` is not one of the environment variables the harness owns (`go/harness/claude/config/config.go`, `OwnsEnvironment`), so it is allowed.
-
-Demo Agents. All use `harnessRef: {name: collab-claude}` and `spec.template.inline.modelConfig: {name: collab-haiku}`. Tools are under `spec.template.inline.tools` as `mcp: {server: {kind: RemoteMCPServer, name: collab}, tools: [...]}`.
+Demo Agents. All use `harnessRef: {name: kagent-default}` and `spec.template.inline.modelConfig: {name: collab-haiku}`. Tools are under `spec.template.inline.tools` as `mcp: {server: {kind: RemoteMCPServer, name: collab}, tools: [...]}`.
 
 | Agent | Scenario | Phase | Extra |
 | --- | --- | --- | --- |
@@ -536,8 +527,8 @@ These are estimates from [reviews/infra.md](reviews/infra.md). Phase 0 replaces 
 | --- | --- |
 | Baseline (control plane, kagent, Postgres, Substrate, RustFS) | ~5-6 GiB |
 | otel-lgtm, collector, agentgateway, proxy, front | ~2-3 GiB |
-| Sessions: kagent quiesces after every turn, so memory tracks concurrent turns; each actor's limit is 1 CPU / 1 GiB (`config.runtimeDefaults`). Scenario C peaks at 2 responders + 6 listeners, plus 2 PR sessions | up to ~10 GiB |
-| **Peak** | **~17-19 GiB** |
+| Sessions: kagent quiesces after every turn, so memory tracks concurrent turns; each actor's limit is 1 CPU / 1 GiB (`config.runtimeDefaults`). Scenario C peaks at 2 responders + 6 listeners, plus 2 PR sessions | up to ~10 GiB by the limits; **measured on the kagent harness: +0.42 GiB for 10 concurrent sessions** (Claude harness: +1.44 GiB) |
+| **Peak** | **~17-19 GiB** by the estimates; measured so far (phase 0, kagent harness): 6.26 GiB node peak for the full spike stack plus 10 concurrent sessions |
 
 The host has about 17 GiB available alongside other tenants, so don't run scenario C's full fan-out at the same time as another kind cluster. If the node squeezes the host, cap it with `docker update --memory 16g --memory-swap 16g kagent-collab-demo-control-plane`. That is a bare cgroup cap: it should OOM sessions, not etcd, but measure first.
 
@@ -602,11 +593,13 @@ There is no fixed instance type. `instance_type` is a Terraform variable with no
 6. Pick the smallest x86_64 instance type with at least that memory and at least the peak CPU cores seen (rounded up). Avoid burstable types (`t3`), whose CPU credits run out during scenario C's session restores.
 7. Record the numbers and the chosen type in `ai/spikes/capacity.md`.
 
+Inputs measured so far (phase 0, on the kagent harness the demo uses; [spikes/README.md](spikes/README.md)): the full spike stack idles at 5.84 GiB of node memory; 10 concurrent sessions, each running a 40 s `bash` call, add **0.42 GiB** (peak 6.26 GiB), about 0.04 GiB per active session; CPU peaks at about 5.5 cores during session start, then falls under 0.5. The same load on the Claude harness added 1.44 GiB. A re-run on the switched config (`collab-haiku`, `stream: false`, 2026-11-30) gave +0.38 GiB (6.28 → 6.66 GiB) and a 3.8-core CPU peak. These replace the Claude-harness inputs; the full-scenario run above still decides the type.
+
 Other fixed choices:
 
 - Architecture: x86_64, because the kagent, Substrate and harness images are tested there.
 - Sandboxing: gVisor (`ateworker-gvisor`, the default `sandboxClass`) runs on ordinary Nitro instances with its systrap platform, with no nested KVM. The microvm class is not used. The phase-0 gVisor spike on WSL2 also de-risks EC2.
-- Disk: EBS gp3 100 GiB, encrypted, deleted with the instance. It covers kind images (harness images are large), RustFS and the registry.
+- Disk: EBS gp3 100 GiB, encrypted, deleted with the instance. It covers kind images (the `golang-adk` harness image is about 238 MB, half the Claude harness image), RustFS and the registry.
 
 ### 3.4 AMI and bootstrap (user-data)
 
@@ -792,5 +785,5 @@ Phase 0 is foundations and spikes. From the owner's list, plus deployment-specif
 - **Telemetry.** Runtime OTLP through the egress gateway to `collab-collector`, and one coherent trace across proxy-delivered A2A (2.6).
 - **RustFS.** `collab-rustfs-ingress` admits the proxy and `atenet-egress`; a GET presigned against `collab-rustfs.ate-system.svc.cluster.local` downloads from inside a session (measured: it needs the FQDN and the portless Service), and a base64-encoded tarball posted with `wget --post-file` to the proxy's claim URL uploads from inside a session (2.7).
 - **gVisor.** It works on WSL2, and a session starts, quiesces and resumes. The same check runs on EC2 at the first stand-up.
-- **Reasoning.** `MAX_THINKING_TOKENS` takes effect in the Claude harness with Haiku (2.9).
+- **Harness built-ins and reasoning.** On Harness `kagent-default` with ModelConfig `collab-haiku`: `ask_user` is absent from the model's tools (`disableAskUser`, 2.3), and `generate_content` spans report 0 reasoning tokens (2.9).
 - **Capacity.** Measure peak memory and CPU with the method in 3.3; it updates 2.12 and picks the EC2 instance type.

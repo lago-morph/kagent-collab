@@ -15,7 +15,8 @@ Related files: `crds.md` (the `ObjectStore` type), `policy.md`, `identity.md`, `
 | All actor TCP leaves through the Substrate egress gateway (`atenet-egress`, an agentgateway). DNS resolves only hostnames in the actor's egress policy. Cleartext HTTP is proxied per request; a request denied by policy gets 403. Credential injection only happens when a destination has `authentication` and the request carries the header. | `substrate/docs/guides/network-egress.md`; `substrate/charts/substrate/templates/atenet-egress.yaml` (internal HTTP listener with `substrateEgress`) |
 | Measured in phase 0: inside the sandbox, **short Service names don't resolve** (`bad address rustfs.ate-system.svc`), so every host a session uses is the FQDN `<svc>.<ns>.svc.cluster.local`. And the egress gateway **strips the port from the `Host` header** when it forwards (`rustfs.ate-system.svc.cluster.local`, not `…:9000`). SigV4 signs the host with its port, so a URL presigned for `:9000` gets 403 through egress, while the same URL works from a plain pod. Hence our own Service `collab-rustfs` on port 80 (below). | phase-0 spike ([../spikes/README.md](../spikes/README.md)) |
 | `EgressPolicy` grants extra origins (`http://host:port` allowed), referenced from `Agent.spec.egressPolicyRefs`. | `kagent/go/api/v1alpha3/egresspolicy_types.go`, `agent_types.go` |
-| The Claude harness image is `alpine:3.22` plus `bash ca-certificates git`: busybox `wget`, `tar`, `gzip` and `sha256sum` are present; curl is not. Workspace is `/data/workspace` on the durable `/data` volume. | `kagent/go/harness/claude/Dockerfile`; `harness/claude/executor/executor.go` |
+| The kagent harness image `golang-adk` is `alpine:3.24` plus `bash ca-certificates git`, user 65532. Measured in phase 0: BusyBox 1.37.0 `wget`, `tar`, `gzip`, `base64` and `sha256sum` are present; curl, python and node are not. Workspace is `/data/workspace` on the durable `/data` volume. | `kagent/go/Dockerfile`; phase-0 image check ([../spikes/README.md](../spikes/README.md)) |
+| Commands run through the kagent harness's `bash` tool (`bash -c`), with a **60 s default timeout** per call (up to 600 s if the call passes `timeout_seconds`) and output capped at 64 KiB. | `go/adk/pkg/tools/builtin.go`, `command.go:97-104` |
 | `/data` survives the quiesce after every turn, and is uploaded to and restored from snapshot storage on each suspend and resume. `/tmp` does not survive. | `ai/reviews/substrate.md` finding 4 (verified there) |
 
 ## Bucket and key layout
@@ -108,6 +109,7 @@ printf '{"store":"kagent/pr-context","object":"repo-a-snapshot","sha256":"<sha25
 - The tarball goes to `/tmp` (discarded at quiesce); only the expanded tree lands in `/data/workspace/context/<store>/<object>/`, which persists across turns of the same session.
 - `.collab-object.json` is the marker the agent checks to know an object is already loaded (`test -f <target_dir>/.collab-object.json`). The prompt does this check before calling `object_fetch`.
 - No `Authorization` header is sent (see the egress section).
+- The agent runs the line with the `bash` tool, which stops it after 60 s by default. At demo object sizes (a few hundred KB; `limits.objects.maxBytes` is 16 MiB) download and expansion take well under that; the measured 300 KB upload finished inside one call. If an object ever needs longer, the prompt tells the agent to pass `timeout_seconds`.
 
 ### Steps inside the proxy
 
@@ -165,7 +167,7 @@ Returns:
 }
 ```
 
-The **upload claim check** is a short-lived URL **on the proxy**, not on RustFS. Measured in phase 0: the Claude harness image has busybox `wget`, `tar`, `gzip`, `git` and `bash`, and no curl, python or node. busybox `wget` can only GET, or POST a raw body (`--post-file`), so it can neither PUT to a presigned RustFS URL nor send the multipart form an S3 presigned POST needs. So the session posts the tarball to the proxy, and the proxy writes it to RustFS with its own credentials. The tarball is **base64-encoded** first: busybox `wget --post-file` reads the file as a C string and stops at the first NUL byte, so a raw `.tgz` arrived as 3 bytes, while the base64 form arrived intact (measured in phase 0, [../spikes/README.md](../spikes/README.md)).
+The **upload claim check** is a short-lived URL **on the proxy**, not on RustFS. Measured in phase 0 on both harness images (`golang-adk` for the kagent harness, and the Claude harness image): busybox `wget`, `tar`, `gzip`, `base64`, `git` and `bash`, and no curl, python or node. busybox `wget` can only GET, or POST a raw body (`--post-file`), so it can neither PUT to a presigned RustFS URL nor send the multipart form an S3 presigned POST needs. So the session posts the tarball to the proxy, and the proxy writes it to RustFS with its own credentials. The tarball is **base64-encoded** first: busybox `wget --post-file` reads the file as a C string and stops at the first NUL byte, so a raw `.tgz` arrived as 3 bytes, while the base64 form arrived intact (measured in phase 0 on both harnesses: 405,649 bytes intact through the kagent harness's `bash` tool, [../spikes/README.md](../spikes/README.md)). The kagent harness has the same BusyBox `wget`, so the base64 step is still needed.
 
 - `token` is 128 random bits (base64url), valid for `limits.objects.presignSeconds` (300 s), single use, and bound to the session, store and object it was minted for.
 - `command` packs the upload directory, base64-encodes the tarball and posts it. The core is `tar -czf f.tgz -C <dir> . && base64 f.tgz > f.b64 && wget -q --post-file=f.b64 --header='Content-Type: application/base64' -O- <claim-url>`, run in `/tmp` (discarded at quiesce):
@@ -300,10 +302,10 @@ Run the proxy's `internal/objects` package and the MCP handler against a real Ru
 
 Happy paths:
 - Seeded object: `object_fetch` returns a URL; a plain HTTP GET of that URL returns the exact bytes; sha256 matches the returned `sha256` and the object metadata.
-- The returned `command`, run in an `alpine:3.22` container on the same network (busybox only), produces `target_dir` with the expected files and the marker, and leaves nothing in `/tmp`.
+- The returned `command`, run in an `alpine:3.24` container on the same network (busybox only, matching `golang-adk`), produces `target_dir` with the expected files and the marker, and leaves nothing in `/tmp`.
 - Bare store name resolves in the caller's namespace.
 - Claim recorded: `GET /v1/objects` shows the entry with `direction: fetch`; a repeat fetch updates `issued_at` without a second entry; the sink gets one event per call.
-- Upload: `object_upload` returns a proxy claim URL; the returned `command`, run in an `alpine:3.22` container (busybox only) after writing `source_dir/report.md` plus a binary file, posts the base64-encoded tarball; the stored object is byte-identical to the tarball (no truncation at a NUL byte); the proxy creates the key with `x-amz-meta-sha256` matching the tarball, answers `{object, bytes, sha256}`, and the claim moves to `uploaded`; `object_fetch` of that object by another subject then returns it with the same sha256.
+- Upload: `object_upload` returns a proxy claim URL; the returned `command`, run in an `alpine:3.24` container (busybox only) after writing `source_dir/report.md` plus a binary file, posts the base64-encoded tarball; the stored object is byte-identical to the tarball (no truncation at a NUL byte); the proxy creates the key with `x-amz-meta-sha256` matching the tarball, answers `{object, bytes, sha256}`, and the claim moves to `uploaded`; `object_fetch` of that object by another subject then returns it with the same sha256.
 - Upload token reused, unknown or expired → 403 and nothing stored; missing `Content-Type: application/base64` → 415; invalid base64 → 400; decoded body over `limits.objects.maxBytes` → 413; nothing stored in each case, and the claim stays `issued`.
 
 Errors and edges:

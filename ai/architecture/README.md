@@ -46,7 +46,7 @@ It's not a secure demo: enforcement is advisory against a compromised session. C
                v                   |      +--> kv (in memory)                        |
    +-------------------------+     |      +--> objects (claim check) ----+           |
    | agent session actors    |     |  reconciler (informers, status) <-+-- k8s API  |
-   | (Claude harness, Haiku) |     |  liveview (view model fed in-process, SSE)     |
+   | (kagent harness, Haiku) |     |  liveview (view model fed in-process, SSE)     |
    +-----------+-------------+     |  admin (/ui static, /ui/api, /v1 admin)        |
                |                   +----------------------+-------------------------+
                | all TCP egress                           | presign, HeadObject
