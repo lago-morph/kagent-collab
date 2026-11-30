@@ -67,6 +67,7 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 
 ## A2A between sessions
 
+- **Replies include everything, verbatim, unsanitized** (owner, 2026-11-29). The automatic reply carries every part of the callee's result as kagent returned it, including tool-call and tool-result data parts (which may contain claim URLs or KV values). No filtering or sanitizing.
 - **Never alter results from LLM calls.** The proxy forwards model-written content (send bodies, channel payloads, reply parts) verbatim: the same parts, order and content. The only addition is its own envelope part in front. Display layers may concatenate text for display only.
 
 - **Addressing uses kagent semantics, not SPIFFE:**
