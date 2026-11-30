@@ -108,7 +108,9 @@ kubectl --context kind-$CLUSTER get nodes
 - `runtimeConfig`: `api/alpha: "false"`, `certificates.k8s.io/v1beta1: "true"`;
 - the kubeadm patch that adds `docker` to the API server's `certSANs`.
 
-Phase 0 (foundations and spikes) checks that kubeadm on 1.37 still accepts these feature gates and the `runtimeConfig`. Some may have gone GA and be locked on; drop any that kubeadm rejects, and record it in `ai/spikes/`.
+Measured in phase 0 (foundations) on `kagent-collab-p0` (bead `kc-ef8.18`): kubeadm on 1.37.0 accepts all three feature gates and the `runtimeConfig` unchanged. The API server runs with them, and `clustertrustbundles` and `podcertificaterequests` are served. `make demo-smoke` checks this on every build.
+
+`make demo-up` writes the cluster's context only into `~/.kube/$CLUSTER.yaml` (`kind create cluster --kubeconfig`), so `~/.kube/config` is never touched; every later command passes `--kubeconfig` and `--context kind-$CLUSTER`.
 
 There is no local registry: the only image of ours is the proxy's, and `make demo-up` puts it on the node with `kind load docker-image` (2.8). No actor image is local, so atelet needs no registry replacement either. The `containerdConfigPatches` line stays because it is part of kagent's file and harmless.
 
@@ -187,7 +189,7 @@ kubectl --context kind-$CLUSTER -n kagent get harness,workerpool,modelconfig
   ```
 
   The demo's own steps change the kagent release only by re-running `kagent install` (2.3, 2.4), never with a bare `helm upgrade`.
-- Expect 10 to 20 minutes on a cold cache, mostly image pulls. Record the time in phase 0.
+- Measured in phase 0 (foundations): `kagent install` took about 2.5 minutes on `kagent-collab-p0`, and the whole of `make demo-up` steps 1 to 5 plus `kagent-front` about 5 minutes on a fresh cluster (most of it image pulls onto the node; the numbers are in bead `kc-ef8.18`).
 - The telemetry endpoints point at `collab-collector`, which section 2.6 installs first.
 
 ### 2.4 Auth mode: trusted-proxy only
@@ -230,7 +232,7 @@ server {
 }
 ```
 
-The kagent UI's nginx always forwards `Authorization` to the controller on `/api/`, `/a2a/` and `/mcp` (`helm/kagent/values.yaml`, `ui.additionalForwardedHeaders`). The UI's `/oauth2/userinfo` lookup gets `index.html` back, which the UI treats as "unsecured": no user is shown and no redirect happens (`docs/architecture/oidc-proxy-authentication.md`). The phase-0 spike "trusted-proxy works with the UI and the proxy" checks that chat, the session sidebar and proxy-created sessions all work this way.
+The kagent UI calls the controller's gRPC services as gRPC-Web under `/api/` (for example `POST /api/kagent.api.v1.AgentService/ListAgents`, `ui/src/api/transport.ts`). The kagent UI's nginx always forwards `Authorization` to the controller on `/api/`, `/a2a/` and `/mcp` (`helm/kagent/values.yaml`, `ui.additionalForwardedHeaders`). The UI's `/oauth2/userinfo` lookup gets `index.html` back, which the UI treats as "unsecured": no user is shown and no redirect happens (`docs/architecture/oidc-proxy-authentication.md`). The phase-0 spike "trusted-proxy works with the UI and the proxy" checks that chat, the session sidebar and proxy-created sessions all work this way.
 
 Spike result (2026-11-29, `ai/spikes/README.md`): with the token injected, the UI lists Agents; without it, it lists none. A bare `X-User-Id` gets 401. **Switch the mode before creating any demo sessions.** Sessions created in insecure mode are owned by the raw user ID and can't be seen by the trusted-proxy principal (`PrincipalID(trusted-proxy:<iss>, sub)`).
 
@@ -288,7 +290,7 @@ spec:
 - Gateway API precedence picks the longest matching prefix, so writer paths go to the proxy.
 - All writer-Agent traffic goes, by path, to the proxy's external entry, which puts requests that carry a session into that session's queue. This is the plan, not a fallback: the phase-0 spike found agentgateway route matches are path, method, headers and query only (CEL `request.body` exists only for policies and transformations), so it can't route on the A2A body.
 - The demo controls don't go through agentgateway. The visualizer backend is the proxy itself, and its demo buttons call the external-entry code in-process, so every button press passes the proxy's queue. agentgateway is the front door for any other external A2A client (curl, tests).
-- agentgateway names the Service it creates for a Gateway after the Gateway. Confirm the name (expected `kagent-edge.kagent.svc:8080`) in phase 0.
+- agentgateway names the Deployment and Service it creates for a Gateway after the Gateway: `kagent-edge.kagent.svc:8080` (confirmed in phase 0; the Service is type LoadBalancer and stays pending on kind, which is fine because only in-cluster callers and port-forwards use it).
 - agentgateway's tracing is configured from phase 0 and its spans are required in the phase-0 trace check (owner decision, 2026-11-30). It exports to `collab-collector` by FQDN and continues an incoming `traceparent`. In agentgateway v1.7.0 this is an `AgentgatewayPolicy` attached to the Gateway, with `spec.frontend.tracing` (fields from `controller/api/v1alpha1/agentgateway/agentgateway_policy_types.go`, type `Tracing`, and `examples/datadog/kubernetes/gateway.yaml` at tag `v1.7.0`):
 
   ```yaml
@@ -308,7 +310,7 @@ spec:
         - {name: service.name, expression: '"agentgateway"'}
   ```
 
-  `url` and `backendRef` are mutually exclusive; a `backendRef` to the collector Service would cross namespaces. Phase 0 tries the gRPC `url` first and records in `ai/spikes/` which form works.
+  `url` and `backendRef` are mutually exclusive; a `backendRef` to the collector Service would cross namespaces. **Measured in phase 0 (bead `kc-ef8.18`): the gRPC `url` form works**, so the HTTP variant is not used. The policy reports `Accepted=True` and `Attached=True` for Gateway `kagent-edge`. A `POST /agents/kagent/<name>` through `kagent-edge` with a `traceparent` gives one trace in Tempo with service `agentgateway` (spans `POST /agents/*` and the upstream call `POST kagent-controller.kagent.svc.cluster.local:8083`) whose span parents the `kagent-controller` spans. `make demo-smoke` checks this on every build.
 - The edge is never published outside the cluster, on either environment. Only in-cluster callers (tests) and `kubectl port-forward` reach it.
 
 ### 2.6 Observability: collab-collector and otel-lgtm
@@ -330,6 +332,7 @@ Everything is in namespace `observability`; the manifests are in `deploy/manifes
   - ServiceAccount with a ClusterRole for `k8sattributes`: `get`, `list` and `watch` on `pods`, `namespaces` and `replicasets` (apps).
   - Exports to `otel-lgtm:4317` only. The visualizer does not read telemetry; it is driven by the proxy's own events.
   - Its traces pipeline runs `transform/drop_tool_payloads`, which deletes the tool arguments and results the kagent harness records on spans whatever the capture setting (`architecture/observability.md`).
+  - Its config is its own file, `deploy/manifests/observability/collector/config.yaml`, which `make demo-up` turns into ConfigMap `collab-collector`; the DaemonSet carries the file's hash as an annotation, so a config change restarts the collector. The same file is what `contract: telemetry/collector` runs in an `otelcol-contrib` testcontainer.
 - **Producers**: the controller (`kagent-values.yaml`, 2.3), the proxy (its config, `architecture/observability.md`) and agentgateway (2.5) send OTLP gRPC to `collab-collector.observability.svc:4317`. The runtimes run inside the sandbox, so they use the FQDN over OTLP HTTP, `http://collab-collector.observability.svc.cluster.local:4318/v1/<signal>` (`http/protobuf`): measured in phase 0, short names don't resolve there and the export fails silently.
   - The endpoint must be a DNS name.
   - The kagent compiler adds a runtime's OTLP endpoint to that runtime's egress destinations (`docs/architecture/telemetry.md`, "Enabling export"), so sessions reach the collector through the Substrate egress gateway.
@@ -481,6 +484,8 @@ Variables:
 | `demo-down` | `kind delete cluster --name $(CLUSTER)` (so `make demo-down PHASE=<n>` deletes only `kagent-collab-p<n>`), then deletes `KUBECONFIG_FILE`, and stops the port-forward units if they point at that cluster. Leaves images alone, because other kind users on the host may share them. |
 | `demo-forward` | Installs and starts the port-forward units (2.11), pointed at `$(CLUSTER)`. |
 | `demo-status` | Pods that are not Ready, proxy `/readyz`, the URLs. |
+| `demo-smoke` | The deploy smoke checks (`hack/demo-smoke.sh`), from one short-lived curl pod in `kagent`, no port-forward: node Ready with the feature gates, Harness `kagent-default`, trusted-proxy and `disableAskUser` in the controller config, Gateway `kagent-edge` Programmed and its Service, `kagent-edge-tracing` Accepted, a request through the edge with a `traceparent` giving an agentgateway span that parents the controller's spans in Tempo, the collector's `:13133`, Grafana under `/grafana/`, Loki pod logs, the kagent UI's Agent list through `kagent-front` (and refused, `grpc-status 16`, without the token), and a wrong `bin/kagent` checksum stopping `make demo-up`. T13 adds the proxy's checks. |
+| `bin/kagent` | `hack/get-kagent.sh`: downloads the kagent CLI v1.0.1 if missing and checks its SHA-256 against the pin in that script on every run; a mismatch stops it (and `demo-up`, which runs it first). `demo-preflight` runs the same check. |
 
 Phase demos use `make demo-up demo-seed PHASE=<n>`, the one command that rebuilds a phase's cluster from nothing. A new phase then runs `make acceptance PHASE=<n-1>` on it, deletes the previous cluster with `make demo-down PHASE=<n-1>`, and moves the port-forwards with `make demo-forward PHASE=<n>`. Rehearse from `make demo-reset`.
 

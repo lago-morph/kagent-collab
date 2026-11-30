@@ -1,0 +1,76 @@
+# kagent-front: the trusted-proxy front for the kagent UI (deployment-spec 2.4).
+# It injects the shared owner JWT from Secret kagent-collab-identity (written by
+# hack/mint-demo-jwt.sh) on every request to kagent-ui:8080. It is not a login.
+# The nginx image's entrypoint renders /etc/nginx/templates/*.template with
+# envsubst into /etc/nginx/conf.d/; NGINX_ENVSUBST_FILTER limits it to DEMO_TOKEN,
+# so nginx's own $variables are left alone.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kagent-front
+  namespace: kagent
+data:
+  default.conf.template: |
+    server {
+      listen 8080;
+      location = /healthz { access_log off; return 200 "ok\n"; }
+      location / {
+        proxy_pass http://kagent-ui.kagent.svc:8080;
+        proxy_set_header Authorization "Bearer ${DEMO_TOKEN}";   # replaces any client value
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;                                      # chat is SSE
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kagent-front
+  namespace: kagent
+  labels: {app: kagent-front}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kagent-front}
+  template:
+    metadata:
+      labels: {app: kagent-front}
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+        env:
+        - name: DEMO_TOKEN
+          valueFrom: {secretKeyRef: {name: kagent-collab-identity, key: token}}
+        - {name: NGINX_ENVSUBST_FILTER, value: "^DEMO_TOKEN$"}
+        ports:
+        - {name: http, containerPort: 8080}
+        readinessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: {path: /healthz, port: 8080}
+          periodSeconds: 15
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {cpu: 500m, memory: 64Mi}
+        volumeMounts:
+        - {name: templates, mountPath: /etc/nginx/templates, readOnly: true}
+      volumes:
+      - name: templates
+        configMap: {name: kagent-front}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kagent-front
+  namespace: kagent
+  labels: {app: kagent-front}
+spec:
+  selector: {app: kagent-front}
+  ports:
+  - {name: http, port: 8080, targetPort: 8080}

@@ -129,6 +129,13 @@ else
   ok model-key "$MODEL_KEY_FILE present, mode 600"
 fi
 
+# kagent CLI: bin/kagent must match the SHA-256 pinned in hack/get-kagent.sh
+if out=$("$ROOT/hack/get-kagent.sh" --check 2>&1); then
+  ok kagent-cli "bin/kagent v1.0.1, sha256 matches the pin"
+else
+  fail kagent-cli "$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+
 # toolchain images
 for name in go node playwright runtime; do
   img=$("$ROOT/hack/tool.sh" image "$name")

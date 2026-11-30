@@ -93,6 +93,21 @@ Not run, and why:
 - **`ResolveAgentIdentity` with a session's forwarded token:** not re-run. Replaying a captured session JWT from this host was refused by the session's permission policy. The call is controller-side and harness-independent, and the token it takes has the same claims on the kagent harness (row above), so the earlier pass stands.
 - **trusted-proxy UI check:** harness-independent, not re-run.
 
+## Phase 0 (foundations) deployment A on `kagent-collab-p0` (bead `kc-ef8.18`, 2026-11-30)
+
+Built from nothing with `make demo-up PHASE=0` (steps 1 to 5 and `kagent-front`), checked with `make demo-smoke PHASE=0`, then deleted with `make demo-down PHASE=0` and rebuilt once to prove nothing was applied by hand.
+
+| Check | Result |
+| --- | --- |
+| kind config on Kubernetes 1.37.0 (ai-sandbox image) | **Pass.** kubeadm accepts the three feature gates and `certificates.k8s.io/v1beta1` unchanged; `clustertrustbundles` and `podcertificaterequests` are served. |
+| agentgateway v1.7.0 tracing, AgentgatewayPolicy `kagent-edge-tracing` | **Pass with the gRPC `url` form** (`http://collab-collector.observability.svc.cluster.local:4317`, `protocol: GRPC`), first try; the HTTP form was not needed. Status `Accepted=True`, `Attached=True` on Gateway `kagent-edge`. A `POST /agents/kagent/<name>` through `kagent-edge` with a `traceparent` gives one trace with services `agentgateway` (spans `POST /agents/*` and `POST kagent-controller.kagent.svc.cluster.local:8083`) and `kagent-controller`; the controller's span is a child of agentgateway's. |
+| Gateway's Service | `kagent-edge.kagent.svc:8080`, as expected (type LoadBalancer, pending on kind). |
+| kagent UI through `kagent-front` | **Pass.** The UI calls the controller with gRPC-Web under `/api/`. `AgentService/ListAgents` through the front returns `grpc-status 0` and lists the Agents in `kagent` (checked with a temporary Agent); straight to `kagent-ui` without the token it gets `grpc-status 16` "invalid credentials". |
+| Collector | `:13133` answers; Loki has `filelog` lines for `{k8s_namespace_name="kagent"}`; `contract: telemetry/collector` passes (validate, span and CRI lines to a fake sink, tool payloads deleted, own pod excluded). |
+| `bin/kagent` checksum | A wrong pin stops `make demo-up` at its first step with "CHECKSUM MISMATCH". |
+| Times | First build 314 s, rebuild from nothing 278 s (`kagent install` 146 s, observability 72 s mostly the otel-lgtm image pull, cluster 35 s, edge 21 s, front 4 s). Re-running `make demo-up` on the live cluster converges in 32 s. |
+| Node memory | 3.65 GiB after the rebuild, idle, with no Agents and no proxy. |
+
 ## Still open
 
 Nothing in phase 0 is waiting on the owner. The doc fixes found by these spikes are beads under epic `kc-1jk`.

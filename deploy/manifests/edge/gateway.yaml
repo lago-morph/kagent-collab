@@ -1,0 +1,10 @@
+# The edge: agentgateway v1.7.0 fronts every external A2A request
+# (deployment-spec 2.5). agentgateway names the Deployment and Service it
+# creates after the Gateway: kagent-edge.kagent.svc:8080.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: kagent-edge, namespace: kagent}
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+  - {name: http, protocol: HTTP, port: 8080, allowedRoutes: {namespaces: {from: Same}}}

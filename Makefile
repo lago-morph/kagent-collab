@@ -17,10 +17,10 @@ PROXY_IMAGE ?= kagent-collab:$(GIT_SHA)
 
 export CLUSTER KUBECONFIG_FILE KIND_NODE_IMAGE MODEL_KEY_FILE
 
-.PHONY: help test test-contract ui ui-test proxy-image demo-preflight
+.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke
 
 help: ## list the targets
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
+	@grep -E '^[a-z/-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 # yarn install only when package.json or yarn.lock changed.
 ui/node_modules/.yarn-state.yml: ui/package.json ui/yarn.lock
@@ -53,3 +53,18 @@ proxy-image: ## build kagent-collab:<git-sha> with plain docker build
 
 demo-preflight: ## host checks of deployment-spec 2.1; never fixes anything
 	hack/preflight.sh
+
+# Phony on purpose: the checksum is verified on every run, not only on download.
+bin/kagent: ## download the kagent CLI v1.0.1 into bin/ and verify its pinned SHA-256
+	hack/get-kagent.sh
+
+demo-up: ## build kind cluster $(CLUSTER) from nothing (or converge it); PHASE=n
+	hack/get-kagent.sh
+	hack/preflight.sh
+	hack/demo-up.sh
+
+demo-down: ## delete kind cluster $(CLUSTER) and its kubeconfig file, nothing else
+	hack/demo-down.sh
+
+demo-smoke: ## deploy smoke checks on $(CLUSTER) (T12: cluster, observability, kagent, edge, front)
+	hack/demo-smoke.sh

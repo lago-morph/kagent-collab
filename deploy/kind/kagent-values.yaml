@@ -1,0 +1,19 @@
+# kagent v1.0.1 chart overrides (deployment-spec 2.3, 2.4, 2.6). Applied by
+# `kagent install` through deploy/kind/kagent-cli.yaml. Never `helm upgrade`
+# the kagent release by hand: re-run `make demo-up`, which re-supplies the key.
+config:
+  server:
+    auth:
+      mode: trusted-proxy          # 2.4; userIdClaim defaults to sub. No insecure fallback.
+  telemetry:                       # the controller process (2.6)
+    traces:  { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+    metrics: { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+    logs:    { endpoint: http://collab-collector.observability.svc:4317, protocol: grpc }
+  runtimeDefaults:
+    telemetry:                     # every managed agent runtime
+      # runs inside the sandbox: FQDN only (short names don't resolve there), OTLP over HTTP
+      traces:  { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/traces,  protocol: http/protobuf }
+      metrics: { endpoint: http://collab-collector.observability.svc.cluster.local:4318/v1/metrics, protocol: http/protobuf }
+      # content capture stays off: message and review text never go into telemetry
+    builtinTools:                  # kagent harness built-ins, cluster-wide (no per-Agent switch)
+      disableAskUser: true         # ask_user would park a turn in input-required with nobody to answer

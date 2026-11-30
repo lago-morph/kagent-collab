@@ -1,0 +1,59 @@
+# otel-lgtm: Tempo, Loki, Prometheus and Grafana in one pod (deployment-spec 2.6,
+# architecture/observability.md). Storage is emptyDir: lost on restart, accepted.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-lgtm
+  namespace: observability
+  labels: {app: otel-lgtm}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: otel-lgtm}
+  template:
+    metadata:
+      labels: {app: otel-lgtm}
+    spec:
+      containers:
+      - name: lgtm
+        image: grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
+        env:
+        # Grafana under /grafana/ everywhere, so deep links work the same on the
+        # laptop and on EC2 (the ec2 overlay replaces the root URL in phase 7 (polish)).
+        - {name: GF_SERVER_SERVE_FROM_SUB_PATH, value: "true"}
+        - {name: GF_SERVER_ROOT_URL, value: "%(protocol)s://%(domain)s:%(http_port)s/grafana/"}
+        ports:
+        - {name: grafana, containerPort: 3000}
+        - {name: otlp-grpc, containerPort: 4317}
+        - {name: otlp-http, containerPort: 4318}
+        - {name: tempo, containerPort: 3200}
+        - {name: loki, containerPort: 3100}
+        - {name: prometheus, containerPort: 9090}
+        readinessProbe:
+          httpGet: {path: /grafana/api/health, port: 3000}
+          periodSeconds: 5
+        resources:
+          requests: {cpu: 100m, memory: 512Mi}
+          limits: {cpu: "1", memory: 2Gi}
+        volumeMounts:
+        - {name: data, mountPath: /data}
+      volumes:
+      - name: data
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-lgtm
+  namespace: observability
+  labels: {app: otel-lgtm}
+spec:
+  selector: {app: otel-lgtm}
+  ports:
+  - {name: grafana, port: 3000, targetPort: 3000}
+  - {name: otlp-grpc, port: 4317, targetPort: 4317}
+  - {name: otlp-http, port: 4318, targetPort: 4318}
+  - {name: tempo, port: 3200, targetPort: 3200}
+  - {name: loki, port: 3100, targetPort: 3100}
+  - {name: prometheus, port: 9090, targetPort: 9090}
