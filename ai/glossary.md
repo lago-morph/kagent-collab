@@ -104,6 +104,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | `pr-context` objects | `repo-a-snapshot`, `repo-a-architecture`, `repo-b-snapshot`, `repo-b-architecture`, `coding-standards` (seeded) |
 | `incident-reports` objects | `<incident_id>-<specialty>`, for example `inc-0001-kubernetes`, uploaded by specialists. `write` for role `specialist`, `read` for role `responder` |
 | `echo-a`, `echo-b` | Test Agents used by spikes and contract-level e2e tests |
+| `echo-one-audience`, RemoteMCPServer `collab-one-audience` | Phase-0 e2e test only: an Agent whose MCP server points at the proxy with `actorJwt.audiences: [kagent-collab]` alone, so `ResolveAgentIdentity` must refuse its token and the proxy must answer `unauthenticated` ([architecture/identity.md](architecture/identity.md#integration-tests)). Applied by the test and deleted after it |
 
 ## Tools
 
@@ -138,7 +139,7 @@ The kagent harness also gives every session its own built-in tools, which are no
 | Job `collab-demo-seed`, ConfigMap `collab-demo-objects` | `make demo-seed` object seeding |
 | `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans |
 | `otel-lgtm` (ns `observability`) | Grafana all-in-one: Tempo, Loki, Prometheus, Grafana |
-| kind cluster `kagent-collab-demo` | Laptop demo cluster (the phase-0 spikes used `kagent-collab-dev`): kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
+| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; older docs say `kagent-collab-demo`, which this name replaces ([plans/phase-0.md](plans/phase-0.md)). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
 
 ## Telemetry names
 
