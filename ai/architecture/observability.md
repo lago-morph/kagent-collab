@@ -15,7 +15,7 @@ Source facts are cited from kagent v1.0.1 (`/tmp/ref/kagent`) and Substrate v1.0
 ## Pipeline
 
 ```
- agent runtimes (Substrate actors, Claude harness)  --OTLP HTTP-->+
+ agent runtimes (Substrate actors, kagent harness)  --OTLP HTTP-->+
  kagent-controller                                   --OTLP gRPC-->|
  collab proxy (traces, logs, metrics)                --OTLP gRPC-->|    collab-collector     --OTLP-->  otel-lgtm
  agentgateway (traces, if its tracing works)         --OTLP gRPC-->|  (otelcol-contrib,                 Tempo / Loki / Prometheus
@@ -63,16 +63,18 @@ Notes, all from `telemetry.md`:
 - The controller's own env overrides, if a spike needs them, go in `controller.env`. A runtime's go in `Harness.spec.env`, within Substrate's 32-variable budget.
 - The kagent UI pod is not in scope.
 
-What kagent then emits for a Claude harness turn (`telemetry.md` §"Who emits what", `telemetry-contract.md` §Spans):
+What kagent then emits for a kagent harness turn (`telemetry.md` §"Who emits what", row Go ADK; confirmed by the phase-0 trace check). The service name is the Agent name, with resource `kagent.runtime=adk-go`:
 - an `otelgrpc`/`otelhttp` SERVER span, parent of:
-- `invoke_agent <agent>` (`kagent.invoke_agent.internal`), with `gen_ai.agent.name`, `gen_ai.agent.id` (`ns/name`), `gen_ai.conversation.id` (= session ID = A2A contextId), `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment`. It is parent of:
-  - `chat <model>`, with usage;
-  - `execute_tool <tool>`, with `gen_ai.tool.name` (e.g. `a2a_send`) and `kagent.mcp.server.name`.
-- The native Claude Code process exports its own spans under its own `service.name`, with `kagent.genai.producer=runtime`. Its GenAI attributes duplicate the harness's. We do not strip them: we do not count tokens.
+- `a2a.request` (scope `go/adk/pkg/a2a/server`), with `gen_ai.agent.name` (hyphenated), `gen_ai.agent.id` (`ns/name`), `gen_ai.conversation.id` (= session ID = A2A contextId, also on every span below), `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment` and `user.id`. It spans the whole segment, and is parent of:
+  - the ADK's `invoke_agent <agent_underscored>` (scope `gcp.vertex.agent`; hyphens in the Agent name become underscores, so `invoke_agent pr_reviewer`), parent of:
+    - `generate_content <model>`, with usage, and below it the Anthropic SDK's `anthropic.messages.create` (`gen_ai.operation.name=chat`, the same usage again);
+    - `execute_tool <tool>`, with `gen_ai.tool.name` (e.g. `a2a_send`).
+- There is no second service: the kagent harness has no native CLI process.
+- The Go ADK records tool arguments and results on spans as `gcp.vertex.agent.tool_call_args` and `gcp.vertex.agent.tool_response`, whatever the capture setting (`telemetry.md`; google/adk-go#1634). They would carry claim URLs and KV values into Tempo, so `collab-collector` deletes them (processor `transform/drop_tool_payloads`, [Collector pipelines](#collector-pipelines)).
 
-Measured in phase 0 (trace continuity, after the FQDN fix): one trace id, taken from the caller's `traceparent`, holds the controller spans; the runtime's `invoke_agent echo-b`, `chat claude-haiku-4-5` and TaskStore calls (service `echo-b`, the Agent name); and Claude Code's own `claude_code.interaction` and `claude_code.llm_request` (service `claude-code`). The `chat` span's usage for a one-line answer was 21,695 input tokens (18,832 cache read, 2,853 cache write), 59 output and 53 reasoning tokens, so thinking is on and small with `MAX_THINKING_TOKENS=1024`.
+Measured in phase 0 on the kagent harness (trace continuity, Agent `adk-a`): one trace id, taken from the caller's `traceparent`, holds the controller spans, then the runtime's `a2a.request`, `invoke_agent adk_a`, `generate_content claude-haiku-4-5`, `anthropic.messages.create` and TaskStore calls (service `adk-a`). Usage for a one-line answer: 1,869 input tokens, 34 output, 0 cache and **0 reasoning tokens**. Re-run on the switched config (`echo-b` on `kagent-default` with `collab-haiku`, 2026-11-30): a one-`bash`-call turn is one trace with no orphan root, services `kagent-controller` and `echo-b`, two `generate_content` spans with 1,719 and 1,785 input tokens and 0 reasoning tokens each. Before `transform/drop_tool_payloads` was added, `execute_tool bash` carried `gcp.vertex.agent.tool_call_args` and `tool_response` in Tempo; after, neither is there. Reasoning is off: the ADK Anthropic path sends no thinking option, and kagent v1.0.1 has no ModelConfig field for it ([agents-and-harness.md](agents-and-harness.md)).
 
-**Cost hint.** A trivial Claude-harness turn sends about 22k input tokens, mostly the cached Claude Code system prompt. At Haiku rates that is well under a cent per turn.
+**Cost hint.** A trivial kagent-harness turn sends about 1.9k input tokens, with no large harness system prompt. At Haiku rates that is well under a cent per turn. (The Claude harness sent about 22k, mostly its cached system prompt.)
 
 ### Substrate
 
@@ -108,9 +110,20 @@ The `collab-collector` DaemonSet does this:
 
 | Pipeline | Receivers | Processors | Exporters |
 | --- | --- | --- | --- |
-| `traces` | otlp | memory_limiter, batch (200 ms) | `otlp/otel-lgtm` |
+| `traces` | otlp | memory_limiter, `transform/drop_tool_payloads`, batch (200 ms) | `otlp/otel-lgtm` |
 | `metrics` | otlp | memory_limiter, batch | `otlp/otel-lgtm` |
 | `logs` | otlp, filelog | memory_limiter, container/json parsing, k8sattributes, batch (200 ms) | `otlp/otel-lgtm` |
+
+`transform/drop_tool_payloads` follows kagent's reference `transform/genai_content` (`examples/observability/collector-values.yaml`), cut down to the keys the Go ADK writes with capture off:
+
+```yaml
+transform/drop_tool_payloads:
+  error_mode: ignore
+  trace_statements:
+    - context: span
+      statements:
+        - delete_matching_keys(span.attributes, "^gcp\\.vertex\\.agent\\.(llm_request|llm_response|tool_call_args|tool_response|data)$")
+```
 
 ## Span model: one coherent trace
 
@@ -165,7 +178,7 @@ Metrics (to Prometheus, for Grafana dashboards only; the live view does not read
 5. When the callee calls a proxy tool, the `mcp.tool/*` span parents on the incoming `traceparent` if there is one (`collab.parent_source=header`). Otherwise it parents on the recorded running turn of the calling session (`session_turn`). If neither exists, it is a new root (`none`), for example a turn started from the kagent UI.
 6. When the callee's task ends, the automatic reply's `a2a.enqueue` is a child of the callee turn's `a2a.watch`. The reply, and the caller's next turn, stay in the same trace.
 
-Step 5's fallback makes trace continuity independent of whether the Claude Code native process sends `traceparent` on MCP calls. kagent passes `TRACEPARENT` into the native process (`go/harness/claude/internal/driver/process.go`), but it does not guarantee the native clients propagate (`telemetry.md`, baggage section). Spike S-OBS-2 finds out which one happens.
+Step 5's fallback makes trace continuity independent of whether the runtime sends `traceparent` on MCP calls. The kagent harness's MCP client is `otelhttp`-wrapped (`go/adk/pkg/mcp/registry.go`), so `parent_source=header` is expected. Keep the fallback; spike S-OBS-2 records which one happens.
 
 Resulting PR trace (one button press, session busy once):
 
@@ -174,15 +187,17 @@ demo.action/pr                               (proxy, root)
 └ a2a.enqueue  kind=send                       -> pr-reviewer session 3f2a…
   └ a2a.deliver   [event a2a.attempt busy ×2, accepted]
     ├ SendMessage SERVER                       (kagent-controller)
-    │ └ invoke_agent pr-reviewer               (runtime)
-    │   ├ chat claude-haiku-…
-    │   └ execute_tool object_fetch
-    │     └ mcp.tool/object_fetch              (proxy; parent_source=header|session_turn)
+    │ └ a2a.request                            (runtime, service pr-reviewer)
+    │   └ invoke_agent pr_reviewer
+    │     ├ generate_content claude-haiku-…
+    │     │ └ anthropic.messages.create
+    │     └ execute_tool object_fetch
+    │       └ mcp.tool/object_fetch            (proxy; parent_source=header|session_turn)
     └ a2a.watch  state=TASK_STATE_COMPLETED
       └ a2a.enqueue  kind=reply in_reply_to=<PR request>  -> proxy (the review)
 ```
 
-Incident trace: `demo.action/incident` -> `channel.setup` -> listener CreateSessions -> `a2a.deliver` (responder) -> `invoke_agent` -> `execute_tool channel_publish` -> `mcp.tool/channel_publish` -> `channel.publish` -> three `a2a.enqueue kind=channel` -> `a2a.deliver` -> specialist `invoke_agent` (-> `mcp.tool/object_upload` from phase 5, objects) -> `a2a.watch` -> `a2a.enqueue kind=reply` to the responder -> `a2a.deliver` -> responder `invoke_agent` (next turn) -> `a2a.watch` -> `a2a.enqueue kind=reply` to the proxy (reply to alert sender).
+Incident trace: `demo.action/incident` -> `channel.setup` -> listener CreateSessions -> `a2a.deliver` (responder) -> `a2a.request` -> `invoke_agent platform_incident_responder` -> `execute_tool channel_publish` -> `mcp.tool/channel_publish` -> `channel.publish` -> three `a2a.enqueue kind=channel` -> `a2a.deliver` -> specialist `a2a.request` and `invoke_agent` (-> `mcp.tool/object_upload` from phase 5, objects) -> `a2a.watch` -> `a2a.enqueue kind=reply` to the responder -> `a2a.deliver` -> responder `a2a.request` (next turn) -> `a2a.watch` -> `a2a.enqueue kind=reply` to the proxy (reply to alert sender).
 
 ### Turns that don't pass through the proxy
 
@@ -215,13 +230,13 @@ The UI opens these as deep links in a new tab:
 
 ## Phase-0 spike: trace continuity and live-view coverage
 
-Run in phase 0 (foundations and spikes) on the laptop kind cluster after `kagent install`, otel-lgtm, the collector and a proxy skeleton with `demo.action/*`, a minimal `a2a.enqueue/deliver` and the task watcher. Use two Claude-harness test Agents (`echo-a`, `echo-b`). `echo-a`'s prompt says: call `a2a_send` to `echo-b`, then answer with what came back. Record results in `ai/spikes/observability.md`.
+Run in phase 0 (foundations and spikes) on the laptop kind cluster after `kagent install`, otel-lgtm, the collector and a proxy skeleton with `demo.action/*`, a minimal `a2a.enqueue/deliver` and the task watcher. Use two kagent-harness test Agents (`echo-a`, `echo-b`, Harness `kagent-default`). `echo-a`'s prompt says: call `a2a_send` to `echo-b`, then answer with what came back. Record results in `ai/spikes/observability.md`.
 
 | ID | Test | Pass criteria |
 | --- | --- | --- |
-| S-OBS-1 | Export reachability. Controller, runtime (from inside a Substrate actor through egress), proxy and agentgateway each export to `collab-collector`. | Spans from each `service.name` are visible in Tempo within 10 s. The runtime spans include `invoke_agent echo-a` with `gen_ai.conversation.id` equal to the session ID. agentgateway spans are optional: record yes or no. |
+| S-OBS-1 | Export reachability. Controller, runtime (from inside a Substrate actor through egress), proxy and agentgateway each export to `collab-collector`. | Spans from each `service.name` are visible in Tempo within 10 s. The runtime spans include `a2a.request` and `invoke_agent echo_a` (the ADK writes hyphens as underscores), with `gen_ai.conversation.id` equal to the session ID (measured on the kagent harness: every runtime span carries it). agentgateway spans are optional: record yes or no. |
 | S-OBS-2 | Trace continuity across proxy-delivered A2A. One `demo.action` -> echo-a -> `a2a_send` -> echo-b -> automatic reply -> echo-a -> automatic reply to the proxy. Note whether `mcp.tool/a2a_send` got `parent_source=header`. | All spans, both sessions and both of echo-a's turns, are in **one** trace ID in Tempo, with no orphan roots, in 5 of 5 runs. |
-| S-OBS-3 | Turn-end lag. Compare the task watcher's `collab.turn.ended` with the `invoke_agent` span end. | Measured; the watcher's lag is about the 2 s poll interval. |
+| S-OBS-3 | Turn-end lag. Compare the task watcher's `collab.turn.ended` with the end of the runtime's `a2a.request` span, which spans the whole segment. | Measured; the watcher's lag is about the 2 s poll interval. |
 | S-OBS-6 | Central logs. Loki has controller, proxy, agentgateway, Substrate and actor (worker pod) lines. JSON lines with `trace_id` join their trace in Grafana. | `{k8s_namespace_name="kagent"}` and an actor-label query both return lines. A proxy line links to its trace. |
 | S-OBS-7 | Live-view coverage. Run both scenario scripts and check that the proxy's own events cover every widget in [ui.md](ui.md) §"Widget data sources". | Every widget updates from the proxy's events alone. Any gap is named here with its source (logs first, then traces). |
 

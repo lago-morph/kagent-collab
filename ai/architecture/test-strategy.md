@@ -11,7 +11,7 @@ Owner: bead kc-5yj.12.7. This file defines the test tiers, the shared fakes and 
 | `unit` | Pure logic, no I/O | `go test`; Vitest | `make test` | < 1 min |
 | `contract` | One component behind its real interface, with its dependencies faked or in test containers. Covers happy paths, every error condition and edge cases. | `go test -tags contract`; Docker for test containers | `make test-contract` | < 5 min |
 | `ui-component` | UI components and the built UI, with mocked backends | Vitest + RTL + MSW; Playwright (Chrome) with route mocks | `make ui-test` | < 3 min |
-| `e2e` | Per-phase acceptance on the laptop kind cluster, with the real Claude harness and Haiku. Asserts outcomes. | `go test -tags e2e ./test/e2e/...` | `make e2e PHASE=n` | 5–20 min per phase |
+| `e2e` | Per-phase acceptance on the laptop kind cluster, with the real kagent harness and Haiku. Asserts outcomes. | `go test -tags e2e ./test/e2e/...` | `make e2e PHASE=n` | 5–20 min per phase |
 | `ui-e2e` | Playwright on Chrome, driving the `/ui` demo buttons and checking the kagent UI, against the live cluster | Playwright | `make ui-e2e PHASE=n` | 5–15 min |
 
 Test IDs are written `<tier>: <component>/<case>`, for example `contract: identity/expired-jwt` or `e2e: P3/incident-dependent-alert`. The component files use these IDs.
@@ -63,7 +63,8 @@ Rules:
 - The cluster is the laptop kind cluster `kagent-collab-demo` from [deployment-spec.md](../deployment-spec.md): `kind create cluster --name kagent-collab-demo --image "$(ai-sandbox-kind-image)" --config deploy/kind/kind-config.yaml` (kind 0.33.0, Kubernetes 1.37.0), `kagent install`, agentgateway, otel-lgtm with collab-collector, the RustFS bucket and the proxy, followed by `make demo-seed`.
 - The tests run from the host against port-forwards: proxy `:8090`, controller `:8083`, Grafana/Tempo/Loki through the otel-lgtm Service.
 - The API key comes from `~/.secrets/claude-api-key`. The test binary never prints it.
-- Every agent uses the Claude harness with Haiku at low reasoning, through the demo ModelConfig ([agents-and-harness.md](agents-and-harness.md)).
+- Every agent uses the kagent harness (Harness `kagent-default`) with Haiku, reasoning off, through the demo ModelConfig `collab-haiku` ([agents-and-harness.md](agents-and-harness.md)).
+- The prompts are written for the kagent harness, which has no large harness system prompt. Plan for prompt tuning in the first e2e run of each phase.
 - The test package is `test/e2e/phaseN/` with shared helpers in `test/e2e/e2ekit`:
   - proxy client (`/v1/*`, `/ui/api/*`, SSE);
   - kagent client (owner identity);
@@ -95,7 +96,7 @@ To make the model's part predictable:
 - **Timeouts are generous and explicit.** One turn ≤ 90 s, one scenario step ≤ 3 min, polled every 2 s.
 - **Isolation.** Each test starts with `POST /ui/api/demo/forget-sessions` for its scenario and clears the KV stores it uses (then re-seeds from fixtures if needed). It uses fresh alert IDs and PR numbers. Tests run **serially** (`-p 1 -parallel 1`), so busy sessions and spend are predictable.
 - **One retry for model variance.** A test whose model-driven assertion fails reruns once, from a clean state. It is marked `flaky-model` in the report. If it fails twice, it fails. Proxy-side assertions, such as queue order, setup order and denials in enforce mode, never retry.
-- **Spend cap.** The e2e proxy config lowers the loop guard (max depth 4, fan-out 8 per root), so a runaway agent loop stops fast. A full `make acceptance PHASE=7` run is expected to cost well under $2 on Haiku (an estimate, to be measured in phase 1).
+- **Spend cap.** The e2e proxy config lowers the loop guard (max depth 4, fan-out 8 per root), so a runaway agent loop stops fast. A full `make acceptance PHASE=7` run is expected to cost well under $2 on Haiku (an estimate, to be measured in phase 1 (A2A)). A trivial kagent-harness turn sends about 1.9k input tokens, about a tenth of what the Claude harness sent, so the real figure should be lower.
 - **On failure** the test saves to `test/e2e/out/<test>/`:
   - the `/ui/api/snapshot` JSON;
   - the test window's Loki logs for namespaces `kagent` (controller and proxy) and `ate-system`;
@@ -104,7 +105,7 @@ To make the model's part predictable:
 
 ### Test agents
 
-Besides the demo agents, phase 0 and 1 use two minimal Claude-harness Agents:
+Besides the demo agents, phase 0 and 1 use two minimal kagent-harness Agents (Harness `kagent-default`, ModelConfig `collab-haiku`):
 - `echo-a`: told to send its input to `echo-b` with `a2a_send`, then end its turn. When a reply arrives, it answers in one line and makes no tool calls.
 - `echo-b`: told to answer with one line of text. Its turn output is the automatic reply; it never calls `a2a_send`.
 
@@ -117,7 +118,7 @@ Chrome only: one project, `devices['Desktop Chrome']`, on Playwright's Chromium.
 **`ui-component`**, mocked backends (`ui/tests/`):
 - `vite preview` serves the built UI.
 - `page.route('**/ui/api/**')` answers from fixtures.
-- A mock SSE route streams a recorded event script with controllable timing. The scripts are recorded from real e2e runs, so the fixtures stay realistic.
+- A mock SSE route streams a recorded event script with controllable timing. The scripts are recorded from real e2e runs, so the fixtures stay realistic: on the kagent harness a text reply is one text part, and a turn with tool calls adds artifacts with tool-call and tool-result `data` parts. Components that show reply text join the text parts, so either shape works.
 - Cases:
   - every view's empty state;
   - the PR script (cache fills, queue count up and down, reviews);

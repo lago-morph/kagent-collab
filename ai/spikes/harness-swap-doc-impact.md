@@ -1,5 +1,7 @@
 # Harness swap: what the docs would change if every demo agent used the kagent harness
 
+**Applied** by bead `kc-5yj.14` (2026-11-30): the docs now describe the kagent harness, with Harness `kagent-default` used directly (no `collab-kagent`). The phase-0 re-run is in [README.md](README.md#phase-0-checks-re-run-on-the-switched-config-bead-kc-5yj14-2026-11-30).
+
 Bead `kc-1jk.38`. This is an impact analysis only: it edits no other doc. The question is what would change if every demo Agent used the **kagent harness** (Harness `kagent-default`, the Go ADK runtime, image `golang-adk`) instead of the Claude harness (`claude-default`, our Harness `collab-claude`).
 
 Sources:

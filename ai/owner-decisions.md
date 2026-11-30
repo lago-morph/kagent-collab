@@ -62,7 +62,10 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
   - A send to a session with a running task is rejected immediately.
   - The session ID equals the A2A `contextId`.
 - **Tools.** Agent tools sit under `spec.template.inline.tools`.
-- **Harness and model.** Every demo agent uses the **Claude harness, Haiku, low reasoning**, through a ModelConfig, so this stays configurable. No ADK or Codex harness agents.
+- **Harness and model** (switched 2026-11-29, bead `kc-5yj.14`, after the harness swap analysis `kc-1jk.31`). Every demo agent uses the **kagent harness** (kagent's own Harness `kagent-default`, the Go ADK runtime) with **Haiku** through the ModelConfig `collab-haiku` (`stream: false`), so the model stays configurable. **Reasoning is off and not configurable** in kagent v1.0.1: the kagent harness sends no thinking option to Anthropic. No Claude or Codex harness agents; the Claude harness remains an option, but the demo doesn't use it.
+  - `ask_user` is disabled cluster-wide (`config.runtimeDefaults.builtinTools.disableAskUser: true`), because nobody answers it.
+  - The kagent harness's `bash` tool has a 60 s default timeout per call.
+  - The `tools[]` allowlist on each Agent really limits the collab tools the model sees (on the Claude harness it didn't).
 - **API key.** `~/.secrets/claude-api-key` on the sandbox; the owner adds it before implementation. It is capped at about $40, so a leak is low risk.
 
 ## A2A between sessions
@@ -131,7 +134,7 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 - The agent downloads with a client in its harness image and expands the object into its persistent data directory.
 - **`object_upload` exists.** Same flow with policy verb `write`: the proxy returns a short-lived upload claim URL on the proxy and a command that packs a directory and posts it there; the proxy streams it into RustFS. Example: specialists upload incident-report objects that others (the responders) can read. Initial objects are still seeded with `make demo-seed`.
 - No off-the-shelf S3 MCP server.
-- Phase 0 measured: presigned GET from RustFS works (tampered and expired URLs are rejected). The harness image has no PUT-capable client, so uploads base64-encode the tarball (busybox `wget --post-file` truncates binary at the first NUL byte) and post it to a short-lived claim URL on the proxy. The proxy decodes it, records its size and the sha256 it computes, and writes it into RustFS.
+- Phase 0 measured: presigned GET from RustFS works (tampered and expired URLs are rejected). The harness image (`golang-adk`; the Claude harness image is the same here) has no PUT-capable client, so uploads base64-encode the tarball (busybox `wget --post-file` truncates binary at the first NUL byte) and post it to a short-lived claim URL on the proxy. The proxy decodes it, records its size and the sha256 it computes, and writes it into RustFS.
 - Because the proxy mints every claim check, it knows which objects each session has fetched and uploaded.
 
 ## Scenarios

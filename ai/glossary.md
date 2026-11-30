@@ -107,7 +107,9 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 
 ## Tools
 
-`collab_whoami`, `collab_list`, `a2a_send`, `channel_publish`, `kv_get`, `kv_list`, `kv_put`, `kv_delete`, `object_fetch`, `object_upload`. Schemas are in [architecture/mcp-layer.md](architecture/mcp-layer.md). There is no `a2a_get_task`, `a2a_wait`, `a2a_cancel`, `a2a_list_sessions`, `channel_read` or `demo_post_review`: replies arrive as messages, and the PR review is the reviewer's automatic reply.
+Collab tools: `collab_whoami`, `collab_list`, `a2a_send`, `channel_publish`, `kv_get`, `kv_list`, `kv_put`, `kv_delete`, `object_fetch`, `object_upload`. Schemas are in [architecture/mcp-layer.md](architecture/mcp-layer.md). There is no `a2a_get_task`, `a2a_wait`, `a2a_cancel`, `a2a_list_sessions`, `channel_read` or `demo_post_review`: replies arrive as messages, and the PR review is the reviewer's automatic reply.
+
+The kagent harness also gives every session its own built-in tools, which are not ours and are not filtered by `tools[]`: `bash` (runs `bash -c` in `/data/workspace`; default timeout 60 s, `timeout_seconds` up to 600; output capped at 64 KiB), `read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`. Its built-in `ask_user` is turned off cluster-wide with `config.runtimeDefaults.builtinTools.disableAskUser: true`, because a call would park the task in `input-required` with nobody to answer.
 
 ## Error codes
 
@@ -125,7 +127,8 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | HTTPRoute `collab-writers` | `/agents/kagent/<writer>` → `kagent-collab:8090` |
 | HTTPRoute `kagent-a2a` | the rest of `/agents/` → `kagent-controller:8083` |
 | RemoteMCPServer `collab` | The proxy's MCP server for agents. `actorJwt.audiences: [kagent-collab, kagent-agent-info]` |
-| ModelConfig `collab-haiku`, Harness `collab-claude` | Haiku, Claude harness, low reasoning (`MAX_THINKING_TOKENS=1024` on the Harness) |
+| ModelConfig `collab-haiku` | Anthropic `claude-haiku-4-5`, `stream: false`. Reasoning is off: the kagent harness sends no thinking option to Anthropic, and kagent v1.0.1 has no setting for it |
+| Harness `kagent-default` | kagent's own kagent harness (Go ADK runtime, image `golang-adk`), rendered by `kagent install`. Every demo Agent uses it; we create no Harness of our own |
 | Service `collab-rustfs` (ns `ate-system`) | Our own Service in front of RustFS: port 80 → targetPort 9000, selector `app=rustfs`. The proxy presigns against `http://collab-rustfs.ate-system.svc.cluster.local` with no port, because the egress gateway strips the port from `Host` (SigV4 then fails with 403) and short names don't resolve in the sandbox |
 | EgressPolicy `collab-rustfs` | Origin `http://collab-rustfs.ate-system.svc.cluster.local`: lets sessions reach RustFS for download claim checks. Used by `pr-reviewer` and the responders (phase 5, objects); uploads go to the proxy, so the specialists don't need it |
 | NetworkPolicy `collab-rustfs-ingress` (ns `ate-system`) | Lets the egress gateway (`atenet-egress` pods) and namespace `kagent` (the proxy and the seed Job) reach RustFS on 9000. Confirmed necessary in phase 0 |
@@ -133,7 +136,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | busy signal | JSON-RPC error `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once when the target session is running a task. The queue's only retry signal |
 | Secret `collab-rustfs-credentials` | RustFS credentials for the proxy and the seed Job |
 | Job `collab-demo-seed`, ConfigMap `collab-demo-objects` | `make demo-seed` object seeding |
-| `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm |
+| `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans |
 | `otel-lgtm` (ns `observability`) | Grafana all-in-one: Tempo, Loki, Prometheus, Grafana |
 | kind cluster `kagent-collab-demo` | Laptop demo cluster (the phase-0 spikes used `kagent-collab-dev`): kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
 
@@ -149,6 +152,8 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `collab.policy.decision`, `collab.policy.invalid`, `collab.kv.change`, `collab.object.fetch`, `collab.object.upload`, `collab.message.failed`, `collab.queue.changed`, `collab.turn.ended`, `collab.session.created`, `collab.demo.cache.changed` | log events (no message text) |
 | `channel.instance_created`, `channel.setup_failed`, `channel.publish` | channel log events |
 | `collab.link=session_previous` | span link attribute |
+| `a2a.request`, `invoke_agent <agent_underscored>`, `generate_content <model>`, `anthropic.messages.create`, `execute_tool <tool>` | kagent-harness runtime spans (service = Agent name). `a2a.request` carries `gen_ai.agent.id`, `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment`; the ADK writes the agent name with hyphens as underscores (`invoke_agent pr_reviewer`). Not ours: listed because tests and the trace tree name them |
+| `gcp.vertex.agent.tool_call_args`, `gcp.vertex.agent.tool_response` | Span attributes the Go ADK records with tool arguments and results whatever the capture setting (google/adk-go#1634); `collab-collector` deletes them (`transform/drop_tool_payloads`) before export |
 | `session`, `edge`, `turn`, `kv`, `objects`, `review`, `denial`, `caches`, `policy`, `warning`, `trace`, `resync` | SSE event types on `/ui/api/events` (ids `<epoch>.<seq>`) |
 
 ## Config keys
@@ -164,6 +169,7 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `a2a.sendTimeout`, `a2a.createTimeout` | 15s, 20s | a2a, channels |
 | `a2a.watch.pollInterval` | 2s | a2a |
 | `a2a.loopGuard.enabled`, `a2a.loopGuard.maxDepth`, `a2a.loopGuard.maxFanoutPerRoot` | true, 8, 64 | a2a |
+| `config.runtimeDefaults.builtinTools.disableAskUser` (kagent Helm value) | `true` in `deploy/kind/kagent-values.yaml` (kagent's default is `false`) | deployment |
 | `limits.objects.presignSeconds`, `limits.objects.maxBytes` | 300, 16 MiB | object store |
 
 ## Test tiers

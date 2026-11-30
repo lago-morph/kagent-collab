@@ -136,6 +136,8 @@ Each demo agent lists the collab proxy under `spec.template.inline.tools`. The p
 - `object_fetch`: get a download claim check (a short-lived download URL and a ready-to-run command) for an object.
 - `object_upload`: get an upload claim check (a short-lived upload URL and a command that packs and uploads a directory) for a new object.
 
+The kagent harness also gives every agent its own built-in tools: `bash`, `read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`. Its `ask_user` is turned off for the whole cluster, because nobody would answer the question. The `tools` list on each Agent limits which collab tools it sees; it does not hide the built-ins.
+
 There is no tool for replying: an agent's final answer to a message is its reply. Inputs, outputs and errors are defined in [architecture/mcp-layer.md](architecture/mcp-layer.md) and the component files.
 
 ## 3. How the pieces behave
@@ -219,7 +221,7 @@ Traces and logs are still collected from day one, by a Grafana `otel-lgtm` stack
 
 ## 4. The scenarios
 
-All demo agents use the Claude harness with Haiku at low reasoning, set through a ModelConfig and the Harness so it stays configurable. The visualizer plays every outside actor (the webhook sender, the alert sender) with buttons. There are no real repositories, webhooks, reviews or broken clusters.
+All demo agents use the kagent harness (kagent's own Harness `kagent-default`) with Haiku, set through a ModelConfig so the model stays configurable. Reasoning is off: kagent v1.0.1 has no way to turn it on for Anthropic on this harness. The visualizer plays every outside actor (the webhook sender, the alert sender) with buttons. There are no real repositories, webhooks, reviews or broken clusters.
 
 ### 4.1 Scenario A: PR review (leads the demo)
 
@@ -330,7 +332,9 @@ The proxy stands in for a few small core changes. Adopting the model would need 
 - **Owner or policy for session lookup.** Today only the owner of a session can look it up. That becomes "the owner, or someone allowed by policy". The proxy's only shim today is listing all sessions for an Agent and matching on the ID.
 - **A controller-set caller identity** passed to the runtime, replacing the proxy's unsigned envelope line.
 - **Inbound A2A queues for sessions,** replacing the proxy's in-memory retry queue and its task polling for replies.
-- **A non-streaming mode for headless sessions, or coalescing text deltas into one part at turn end, in the Claude harness driver.** Today the driver always runs Claude Code with `--include-partial-messages`, so a reply arrives as dozens of parts and ModelConfig `stream: false` has no effect ([architecture/a2a.md](architecture/a2a.md#platform-facts-this-relies-on)). The proxy forwards the parts verbatim.
+- **Suggested: per-Agent switches for the kagent harness's built-in tools.** Today `bash`, the file tools and `ask_user` can only be switched on or off for the whole cluster (`config.runtimeDefaults.builtinTools`). These primitives need a per-Agent switch for two reasons:
+  - *They make headless sessions normal.* A session can now be started by another session, by a channel delivery or by an external caller, with no human watching. In such a session `ask_user` parks the turn in `input-required`, the turn counts as ended, and the automatic reply is a question nobody will answer. So collab Agents need `ask_user` off. A person chatting with an Agent in the kagent UI on the same cluster wants it on. A cluster-wide switch forces one answer on both.
+  - *Access is granted per Agent everywhere else.* Who may message whom, and who may read or write each store, is set per Agent, but every Agent gets the same shell. Claim checks need `bash` only in the Agents that fetch or upload objects. A responder that only triages and publishes doesn't need it. Replies are forwarded verbatim, tool results included, so a claim URL can show up in another session's reply. A shell for every Agent means any of them can use that URL.
 - **A configurable golden-image startup timeout.** It is hard-coded at 30 s where kagent calls Substrate. It should be configurable through Substrate, with a health endpoint.
 
 ## 7. Discussion points for maintainers
@@ -368,7 +372,8 @@ These are built only if time allows. Phases 4 (enforcement for A2A, KV and chann
 - Channel and session cleanup are left to kagent's normal session expiry.
 - Turns the proxy did not start (a human chatting in the kagent UI) don't appear in the visualizer; they are visible in Grafana.
 - No real repos, webhooks, clusters or incidents. All outcomes are mocked by the model.
-- Claude harness with Haiku only. ADK and Codex harnesses are not exercised.
+- kagent harness (Go ADK) with Haiku only, with reasoning off. The Claude and Codex harnesses are not exercised. The Claude harness remains an option for an Agent that wants it, but its replies arrive as dozens of text parts until its driver gets a non-streaming mode (kagent #3759).
+- The kagent harness's built-in tools can only be switched off for the whole cluster, not per Agent.
 - Chrome only, with no colour-blind accommodation.
 - The EC2 demo has no login: it is public, in a disposable, short-lived account.
 - No chaos tests, soak tests, stub LLM or extra test tiers.
