@@ -39,7 +39,7 @@ They live in `internal/testkit/`. Every component's contract tests use these and
 
 | Fake | What it is | Behaviour it can script | Used by |
 | --- | --- | --- | --- |
-| `fakecontroller` | An in-process server on one h2c listener, like `kagent-controller:8083`. gRPC `SessionService` (`CreateSession`, `GetSession`, `ListSessions{all_creators, agent}`) and `AgentIdentityService/ResolveAgentIdentity`, plus the A2A JSON-RPC HTTP endpoint `/agents/{ns}/{name}` (`SendMessage`, `GetTask`). | Busy rejection N times, then accept. Scripted task states with delays for `GetTask` (submitted, working, then completed, failed or input-required) and the final output the watcher reads. Non-busy refusals (for example `InvalidRequest`). `Unavailable`. Slow responses, including a `CreateSession` slower than `a2a.createTimeout`. Owner-auth checks in both `trusted-proxy` and `insecure` modes. Its A2A endpoint answers `-32009 VERSION_NOT_SUPPORTED` unless the request carries `A2A-Version: 1.0`, as the real controller does; busy is `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once; a completed task returns, like the Claude harness, an empty `status.message` and the answer split into many `artifacts[].parts[].text` parts (scripts can also put the parts in `status.message` only, for the fallback). It records every request with its headers (`authorization`, `x-user-id`, `traceparent`, `a2a-version`) and the time. | identity, mcp-layer, a2a, channels, admin/demo actions, observability |
+| `fakecontroller` | An in-process server on one h2c listener, like `kagent-controller:8083`. gRPC `SessionService` (`CreateSession`, `GetSession`, `ListSessions{all_creators, agent}`) and `AgentIdentityService/ResolveAgentIdentity`, plus the A2A JSON-RPC HTTP endpoint `/agents/{ns}/{name}` (`SendMessage`, `GetTask`). | Busy rejection N times, then accept. Scripted task states with delays for `GetTask` (submitted, working, then completed, failed or input-required) and the final output the watcher reads. Non-busy refusals (for example `InvalidRequest`). `Unavailable`. Slow responses, including a `CreateSession` slower than `a2a.createTimeout`. Owner-auth checks in `trusted-proxy` mode (a bare `X-User-Id` is refused, as the real controller does). Its A2A endpoint answers `-32009 VERSION_NOT_SUPPORTED` unless the request carries `A2A-Version: 1.0`, as the real controller does; busy is `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once; a completed task returns, like the Claude harness, an empty `status.message` and the answer split into many `artifacts[].parts[].text` parts (scripts can also put the parts in `status.message` only, for the fallback). It records every request with its headers (`authorization`, `x-user-id`, `traceparent`, `a2a-version`) and the time. | identity, mcp-layer, a2a, channels, admin/demo actions, observability |
 | `fakejwks` | A test issuer: OIDC discovery and JWKS over `httptest`, with a test-signed key, and a minting helper for actor JWTs with chosen `sub`, `aud`, `exp`, `nbf` and `kid`. | Key rotation, unknown `kid`, wrong `aud`, expired token, `alg` tricks, oversized tokens. | identity, mcp-layer, admin (actor-JWT rejection on `/ui/api`) |
 | `envtest` | `sigs.k8s.io/controller-runtime/pkg/envtest` with our CRDs plus kagent's `Agent`, `ModelConfig` and `RemoteMCPServer` CRDs, copied from kagent v1.0.1 `helm/kagent-crds`. | Create, update and delete of Agents with annotations, Channels, KVStores and ObjectStores. Invalid specs. Label changes for selectors. | crds/reconciler, policy informers, agents-and-harness (manifests apply cleanly) |
 | RustFS testcontainer | `testcontainers-go` running `rustfs/rustfs:1.0.3`, the same image and digest as Substrate's chart (`substrate/charts/substrate/values.yaml`), with default credentials, bucket `kagent-collab` created by the test. | Presigned GET within and after expiry and with a tampered signature, a missing object, a wrong bucket; the proxy decoding a base64 upload body and writing it into the bucket (PutObject) byte-identical to the original tarball, invalid base64, an over-size decoded body, and a claim token reused or expired. | object-store |
@@ -60,7 +60,7 @@ Rules:
 
 ### Setup
 
-- The cluster is the laptop kind cluster `kagent-collab-demo` from [deployment-spec.md](../deployment-spec.md): `kind create cluster --name kagent-collab-demo --image "$(ai-sandbox-kind-image)" --config deploy/kind/kind-config.yaml` (kind 0.33.0, Kubernetes 1.37.0), `kagent install`, agentgateway, otel-lgtm with collab-collector, the RustFS bucket and the proxy, followed by `make demo-seed`.
+- The cluster is the phase's laptop kind cluster `kagent-collab-p<n>`, built from scratch by `make demo-up demo-seed PHASE=<n>` ([deployment-spec.md](../deployment-spec.md)): `kind create cluster --name kagent-collab-p<n> --image "$(ai-sandbox-kind-image)" --config deploy/kind/kind-config.yaml` (kind 0.33.0, Kubernetes 1.37.0), `kagent install`, agentgateway with its tracing policy, otel-lgtm with collab-collector, the proxy, and from phase 5 (objects) the RustFS wiring and bucket. A new phase runs the earlier phases' e2e tests on its new cluster before building anything.
 - The tests run from the host against port-forwards: proxy `:8090`, controller `:8083`, Grafana/Tempo/Loki through the otel-lgtm Service.
 - The API key comes from `~/.secrets/claude-api-key`. The test binary never prints it.
 - Every agent uses the kagent harness (Harness `kagent-default`) with Haiku, reasoning off, through the demo ModelConfig `collab-haiku` ([agents-and-harness.md](agents-and-harness.md)).
@@ -162,15 +162,17 @@ Each line is one e2e test (`e2e: P<n>/<case>`) unless it is marked `ui-e2e`. Pha
 
 ### Phase 0 (foundations and spikes): skeleton, identity, observability, minimal `/ui`
 
-- `P0/spikes-recorded`: every phase-0 spike in owner-decisions has a result file under `ai/spikes/`. This is checked by the test runner, not by a model.
-- `P0/proxy-ready`: the proxy is ready. The owner-mode probe passed in `trusted-proxy` mode, or in `insecure` mode if the spike fell back.
+- `P0/spikes-recorded`: every phase-0 spike in owner-decisions has a result file under `ai/spikes/`, or names the bead of the later phase the owner moved it to (the full S-OBS-2 chain, phase 1 (A2A); the live S-OBS-7 check, phase 3 (channels); the capacity measurement, phase 5 (objects)). This is checked by the test runner, not by a model.
+- `P0/proxy-ready`: the proxy is ready. The owner probe passed in `trusted-proxy` mode (there is no insecure fallback).
 - `P0/whoami`: `echo-a`, told to call `collab_whoami`, gets its own namespace, name and session ID. This comes from the `mcp.tool/collab_whoami` span attributes, not from the model's reply.
 - `P0/create-then-send`: the proxy creates a session, then sends to it. The session is visible to the owner in kagent `ListSessions`.
-- `P0/telemetry`: the observability spikes S-OBS-1, 2 and 6 as tests:
-  - spans from controller, runtime and proxy;
-  - one trace for a demo action;
-  - Loki has lines from `kagent`, `ate-system` and the proxy.
-- `ui-e2e: P0/system-view`: `/ui/system` shows health all ok, the Agent list and at least one recent trace with a working Grafana link.
+- `P0/telemetry`: the observability spikes S-OBS-1, 2 (phase-0 form) and 6 as tests:
+  - spans from controller, runtime, proxy and agentgateway (agentgateway is required: owner decision, 2026-11-30);
+  - one trace for a demo action. Phase 0 has no demo buttons, so a request through the proxy's external entry is the demo action: its trace runs from the proxy's root span through the controller and the runtime turn to `mcp.tool/collab_whoami`. A request through `kagent-edge` gives one trace with agentgateway's span above the controller's;
+  - Loki has lines from `kagent`, `ate-system`, `agentgateway-system` and the proxy.
+- `P0/identity-one-audience`, `P0/turn-end-lag` (S-OBS-3) and `P0/edge-routing`: see [plans/phase-0.md](../plans/phase-0.md) §6.
+- `ui-e2e: P0/system-view`: `/ui/system` shows health all ok, the Agent list and at least one recent trace (from an external-entry request) with a working Grafana link.
+- `ui-e2e: P0/kagent-sidebar`: a proxy-created session shows in the kagent UI sidebar, through `kagent-front`.
 - `P0/fake-fidelity`: the fakecontroller's scripted calls succeed against the real controller.
 
 ### Phase 1 (A2A): the PR scenario without objects or KV

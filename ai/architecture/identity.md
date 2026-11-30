@@ -28,7 +28,6 @@ It does **not** decide access (that's [policy.md](policy.md)) and it doesn't tra
 | The gRPC interceptor routes `ResolveAgentIdentity` to the metadata verifier only; it never falls back to user auth | `go/core/internal/grpcserver/interceptors.go` |
 | Controller gRPC and HTTP share `kagent-controller.kagent:8083`, gRPC over h2c | `go/core/internal/grpcserver/server.go` (T3 consensus) |
 | `ListSessions{all_creators, page, agent}`: page limit 1..100, ascending ID order, page token = base64url(last ID). `all_creators` needs `list SessionAllCreators`, which `NoopAuthorizer` allows | `proto/kagent/api/v1/sessions.proto`, `go/core/internal/service/session/service.go` |
-| Insecure auth: user from `user_id` query, else `X-User-Id`, else `admin@kagent.dev` | `go/core/internal/httpserver/auth/authn.go` |
 | Trusted-proxy auth: exactly one `Authorization: Bearer <JWT>`, **signature not verified**, user from `userIdClaim` (default `sub`), `exp` checked if present, principal ID = `PrincipalID("trusted-proxy:"+iss, user)` | `go/core/internal/httpserver/auth/proxy_authn.go`, `go/core/pkg/auth/credential.go` |
 | A bearer whose claims have `kubernetes.io` or `sub` starting `system:serviceaccount:` is routed to TokenReview instead | `go/core/internal/httpserver/auth/serviceaccount.go` |
 | An RMCPS with `actorJwt` skips controller tool discovery, so every `/mcp` request (including `initialize` and `tools/list`) comes from inside an actor and carries a JWT | `go/core/internal/controller/remotemcpserver/reconciler.go` |
@@ -181,22 +180,22 @@ In core this lookup becomes "owner **or allowed by policy**" on the normal sessi
 
 `creator` is kept as an opaque kagent principal ID. Since everyone shares one identity, the proxy doesn't use it for decisions. It's shown in the live view, and a mismatch with `OwnerAuth.PrincipalID()` is logged as a warning, because it means someone created the session as a different user.
 
-## Owner credentials: trusted-proxy versus insecure
+## Owner credentials: trusted-proxy only
 
-The proxy acts as **the same user the kagent UI uses**, so proxy-created sessions appear in the UI's sidebar and the UI user can open them. There are no tenants.
+The proxy acts as **the same user the kagent UI uses**, so proxy-created sessions appear in the UI's sidebar and the UI user can open them. There are no tenants. The controller runs in `trusted-proxy` mode everywhere; there is no insecure fallback (owner decision, 2026-11-30, bead `kc-ef8.2`).
 
-| | `trusted-proxy` (tried first everywhere) | `insecure` (fallback) |
-| --- | --- | --- |
-| Controller config | `server.auth.mode: trusted-proxy`, `userIdClaim` (default `sub`) | `server.auth.mode: insecure` (chart default) |
-| What the proxy sends on gRPC and A2A HTTP | `Authorization: Bearer <owner JWT>`. This is the **same** shared unsigned JWT that the `kagent-front` nginx injects on UI requests (`iss: kagent-collab-demo`, `sub: admin@kagent.dev`). It's read from Secret `kagent-collab-identity`, key `token`, mounted at `owner.tokenFile` and re-read when the file changes. kagent never verifies its signature, and checks `exp` only if present (`httpserver/auth/authn.go` `jwtExpiration`), so a token without `exp` is fine | `X-User-Id: <owner.user>` (gRPC metadata `x-user-id`). Default `admin@kagent.dev` |
-| Session `creator` kagent stores | `PrincipalID("trusted-proxy:"+iss, user)` of that token = base64url(authority) + `.` + base64url(user) | `owner.user` as is |
-| Must match the UI | Guaranteed by sharing one Secret between `kagent-front` and the proxy. A different token would make the sessions belong to a different principal, and they wouldn't show in the UI | `owner.user` must equal the UI's `X-User-Id` (the UI sends none, so `admin@kagent.dev`) |
-| Forbidden claims | No `kubernetes.io` claim, and `sub` must not start with `system:serviceaccount:`, or kagent routes the token to TokenReview and rejects it | n/a |
-| `ResolveAgentIdentity` | Unchanged: uses the actor's own token, never the owner JWT | Unchanged |
-| `ListSessions{all_creators}` | Allowed by `NoopAuthorizer` | Allowed by `NoopAuthorizer` |
-| Exposure | Anyone who can reach the controller can forge this owner JWT, because the signature is unchecked | Anyone who can reach the controller can set `X-User-Id` |
+| | `trusted-proxy` |
+| --- | --- |
+| Controller config | `server.auth.mode: trusted-proxy`, `userIdClaim` (default `sub`) |
+| What the proxy sends on gRPC and A2A HTTP | `Authorization: Bearer <owner JWT>`. This is the **same** shared unsigned JWT that the `kagent-front` nginx injects on UI requests (`iss: kagent-collab-demo`, `sub: admin@kagent.dev`). It's read from Secret `kagent-collab-identity`, key `token`, mounted at `owner.tokenFile` and re-read when the file changes. kagent never verifies its signature, and checks `exp` only if present (`httpserver/auth/authn.go` `jwtExpiration`), so a token without `exp` is fine |
+| Session `creator` kagent stores | `PrincipalID("trusted-proxy:"+iss, user)` of that token = base64url(authority) + `.` + base64url(user) |
+| Must match the UI | Guaranteed by sharing one Secret between `kagent-front` and the proxy. A different token would make the sessions belong to a different principal, and they wouldn't show in the UI |
+| Forbidden claims | No `kubernetes.io` claim, and `sub` must not start with `system:serviceaccount:`, or kagent routes the token to TokenReview and rejects it |
+| `ResolveAgentIdentity` | Unchanged: uses the actor's own token, never the owner JWT |
+| `ListSessions{all_creators}` | Allowed by `NoopAuthorizer` |
+| Exposure | Anyone who can reach the controller can forge this owner JWT, because the signature is unchecked |
 
-The mode is the proxy config `owner.mode: trusted-proxy | insecure`, and it must match the controller's. At startup the proxy makes one `ListSessions{limit: 1}` call as the owner. If that returns `Unauthenticated`, the proxy logs "owner.mode does not match controller auth mode" and stays not-ready.
+The `iss` value `kagent-collab-demo` is only the token's issuer claim, not a cluster name. At startup the proxy makes one `ListSessions{limit: 1}` call as the owner. If that returns `Unauthenticated`, the proxy logs "owner token rejected by the controller; it must run in trusted-proxy mode" and stays not-ready.
 
 The front that injects the UI's JWT (`kagent-front`, laptop and EC2) is in [deployment-spec.md](../deployment-spec.md). It is not a login: the EC2 demo has no login front at all.
 
@@ -221,7 +220,7 @@ The token itself is not a cache key and is not stored. Each request is verified 
 | Response consistency check fails | `unauthenticated` | no |
 | Controller unreachable, `Unavailable`, `DeadlineExceeded`, `Internal` | `unavailable` | yes |
 | `LookupSession`: not found, wrong Agent, deleting or deleted | `not_found` (returned by the A2A tool) | no |
-| `LookupSession` or owner call returns `Unauthenticated` | `unavailable`, `retryable: false`, logged as "owner.mode mismatch" | no |
+| `LookupSession` or owner call returns `Unauthenticated` | `unavailable`, `retryable: false`, logged as "owner token rejected" | no |
 | JWKS refresh fails after startup | none: cached keys keep verifying. Logged, and shown as degraded in the live view | — |
 
 Known limitation (Substrate #2208): after an actor is recreated under the same name, the gateway may inject a token with the old `actorUID` for up to 2/3 of its lifetime (600 s at 900 s). `ResolveAgentIdentity` then returns `PermissionDenied`, so calls fail `unauthenticated` during that window. The rule is: never recreate an actor under the same name.
@@ -240,7 +239,7 @@ Later outages don't flip readiness. They show as degraded in the live view, and 
 
 - Controller gRPC `kagent-controller.kagent:8083`: `AgentIdentityService`, `SessionService`.
 - Substrate IdP (discovery and JWKS) over TLS.
-- Config: `identity.{issuer, caFile, audience, clockLeeway, cacheTTL, controllerTimeout}`, `owner.{mode, tokenFile, user}`, Secret `kagent-collab-identity`, `kagent.controllerAddr`.
+- Config: `identity.{issuer, caFile, audience, clockLeeway, cacheTTL, controllerTimeout}`, `owner.tokenFile`, Secret `kagent-collab-identity`, `kagent.controllerAddr`.
 - Telemetry: span `identity.resolve` with attribute `collab.identity.cache` = `hit|miss`, and the error code on failure ([observability.md](observability.md)).
 
 ## Integration tests
@@ -278,10 +277,9 @@ Owner lookup (`contract: identity/lookup-*`):
 
 Owner credentials (`contract: identity/owner-*`):
 
-- insecure: the fake sees `x-user-id: admin@kagent.dev` and no `authorization`;
-- trusted-proxy: the fake sees exactly the bearer from `owner.tokenFile`. Rewriting the file switches the token without a restart. A token file containing a `kubernetes.io` claim or a `system:serviceaccount:` subject is refused at startup;
+- the fake sees exactly the bearer from `owner.tokenFile`. Rewriting the file switches the token without a restart. A token file containing a `kubernetes.io` claim or a `system:serviceaccount:` subject is refused at startup;
 - the computed `PrincipalID()` equals kagent's `auth.PrincipalID("trusted-proxy:"+iss, user)` for the token's claims (golden value);
-- a mode mismatch at startup → not ready, with the log line.
+- the fake rejects the owner token at startup → not ready, with the log line.
 
 `e2e` phase 0 (foundations and spikes) acceptance:
 

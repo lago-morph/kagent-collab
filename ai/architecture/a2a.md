@@ -253,7 +253,7 @@ Names are not unique in kagent and never used as keys.
 
 ## Owner identity on calls
 
-Every controller call (`CreateSession`, `ListSessions`, A2A `SendMessage`, `GetTask`) goes through `identity.OwnerAuth`, which adds `X-User-Id` (insecure) or the trusted-proxy bearer. The A2A client also adds `A2A-Version: 1.0` to every A2A call. So every proxy-created session's creator is the same identity the kagent UI uses (`admin@kagent.dev` in insecure mode), and these sessions show in the UI and can be opened from it. The actor's own JWT is never forwarded on these calls ([identity.md](identity.md)).
+Every controller call (`CreateSession`, `ListSessions`, A2A `SendMessage`, `GetTask`) goes through `identity.OwnerAuth`, which adds the trusted-proxy bearer. The A2A client also adds `A2A-Version: 1.0` to every A2A call. So every proxy-created session's creator is the same identity the kagent UI uses (`admin@kagent.dev` in insecure mode), and these sessions show in the UI and can be opened from it. The actor's own JWT is never forwarded on these calls ([identity.md](identity.md)).
 
 ## Trace-context propagation
 
@@ -336,7 +336,7 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - No `contextId`, writer Agent: handed to channel setup (see [channels.md](channels.md) tests).
 
 `a2a/owner`
-- Every controller request carries `OwnerAuth` (the fake asserts `X-User-Id` in insecure mode, the bearer in trusted-proxy mode) and never the actor JWT.
+- Every controller request carries `OwnerAuth` (the fake asserts the trusted-proxy bearer) and never the actor JWT.
 
 `a2a/trace` (shared with `telemetry/queue-context` in observability.md)
 - The outgoing `SendMessage` has a `traceparent` whose span is `a2a.deliver`, whose parent is `a2a.enqueue`, whose parent is `mcp.tool/a2a_send`.

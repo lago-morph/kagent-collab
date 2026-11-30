@@ -52,10 +52,10 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 - **Owner lookup.** `SessionService.ListSessions{all_creators, agent}`, matched on session ID. This is the only shim.
 - **MCP** is stateless, like core `/mcp`.
 - **Auth mode.**
-  - Try `trusted-proxy` everywhere, laptop included.
-  - If it doesn't work, fall back to `insecure`.
+  - `trusted-proxy` everywhere, laptop included. It passed in the phase-0 spikes.
+  - No `insecure` fallback (owner, 2026-11-30, bead `kc-ef8.2`): not built at all.
   - EC2 has **no login front at all**: the demo is public, in a disposable, short-lived account.
-- **Owner identity.** The proxy creates sessions as the **same identity the kagent UI uses** (`admin@kagent.dev` in insecure mode). Everyone shares one identity; prefixes avoid name clashes. No tenants.
+- **Owner identity.** The proxy creates sessions as the **same identity the kagent UI uses** (`sub: admin@kagent.dev` in the shared trusted-proxy JWT). Everyone shares one identity; prefixes avoid name clashes. No tenants.
 - **Session lifecycle.**
   - kagent quiesces sessions after every turn.
   - New sessions start from the Agent's golden snapshot, which is fast. Don't add slow-create states.
@@ -200,7 +200,7 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 - A session → session → reply chain, including async replies and channel deliveries, must show up as one coherent trace. kagent propagates trace context well; the proxy adds its own spans and links.
 - **The live view is driven by the proxy's own record of what passes through it.** Every send, reply, channel delivery, queue change, KV change, object claim check and denial goes through the proxy, so the proxy emits a live event stream to the UI backend. Traces are not real time (batching, no latency guarantee), so they are **not** the animation source.
 - Traces and central logs remain essential for debugging, and the UI links to Grafana traces.
-- A phase-0 check confirms the proxy's events cover every widget. Only where the proxy lacks a fact, consider logs, then traces.
+- A check confirms the proxy's events cover every widget (written map in phase 0, live run at the phase 3 (channels) test gate). Only where the proxy lacks a fact, consider logs, then traces.
 - **No content capture.** Everything the dashboard shows as a message is a real message through the proxy, and its text comes from that message, never from traces or logs. Every dashboard button sends a real message.
 - The architecture document defines exactly what emits what, which collector and store are used, and which events the UI depends on.
 
@@ -254,14 +254,16 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 **Phase-0 spikes:**
 - `trusted-proxy` works with the UI and the proxy;
 - `ResolveAgentIdentity` over h2c on :8083;
-- RustFS presigned URLs downloaded from inside a session, and uploads through the proxy;
-- the proxy's own events cover every visualizer widget;
-- trace continuity across proxy-delivered A2A;
+- RustFS presigned URLs downloaded from inside a session, and uploads through the proxy (measured in the spikes; the RustFS wiring joins the deployment in phase 5 (objects));
+- the proxy's own events cover every visualizer widget (phase 0 writes the widget map; the live check on both scenarios runs at the phase 3 (channels) test gate);
+- trace continuity across proxy-delivered A2A (phase 0 checks it through the external entry and agentgateway; the full `a2a_send` and reply chain runs in phase 1 (A2A));
 - gVisor on WSL2;
 - `CreateSession` then `SendMessage`;
 - how a busy session is detected and how its turn end is detected for the queue;
 - kagent's kind feature gates on Kubernetes 1.37;
-- peak memory of the cluster during both scenarios (EC2 sizing).
+- peak memory of the cluster during both scenarios (EC2 sizing): measured in phase 5 (objects), the first phase with both full scenarios.
+
+The phase-0 plan answers (2026-11-30, bead `kc-ef8.2`, [plans/phase-0.md](plans/phase-0.md) §9) moved those three parts and also decided: no insecure auth fallback; agentgateway tracing configured in phase 0 and required in its trace check; the proxy image goes onto the node with `kind load` (no local registry); the toolchain runs in pinned Docker images; one cluster per phase, `kagent-collab-p<n>`.
 
 ## Documents to produce
 
