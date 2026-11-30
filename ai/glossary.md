@@ -173,6 +173,11 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `a2a.loopGuard.enabled`, `a2a.loopGuard.maxDepth`, `a2a.loopGuard.maxFanoutPerRoot` | true, 8, 64 | a2a |
 | `config.runtimeDefaults.builtinTools.disableAskUser` (kagent Helm value) | `true` in `deploy/kind/kagent-values.yaml` (kagent's default is `false`) | deployment |
 | `limits.objects.presignSeconds`, `limits.objects.maxBytes` | 300, 16 MiB | object store |
+| `phase` | 0 (the deployment sets the phase being shown, 0..7) | proxy (snapshot `phase`; the `mcp.tools` default) |
+| `grafanaBaseUrl` | `http://localhost:3000/grafana` (EC2: `https://<demo-host>/grafana`) | admin (`/ui/api/health`) |
+| `telemetry.otlpEndpoint` | `collab-collector.observability.svc:4317` (OTLP gRPC, plaintext) | telemetry |
+
+The `mcp.tools` default follows `phase`: `[core]` in phase 0 (foundations), plus `a2a` from phase 1 (A2A), `kv` from phase 2 (KV), `channel` from phase 3 (channels) and `object` from phase 5 (objects). The proxy reads the file `/etc/collab/config.yaml` (ConfigMap `kagent-collab`); a key it doesn't know is a startup error.
 
 ## Test tiers
 
