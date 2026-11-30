@@ -172,10 +172,11 @@ func TestSessions(t *testing.T) {
 	_, err = sessions.ListSessions(ctx, &apiv1.ListSessionsRequest{Page: &apiv1.PageRequest{Limit: 101}})
 	wantCode(t, err, codes.InvalidArgument)
 
-	// CreateSession for an unknown Agent.
+	// CreateSession for an unknown Agent: FailedPrecondition, as the real
+	// controller answers (e2e: P0/fake-fidelity).
 	c.OnCreateSession(fakecontroller.Step{})
 	_, err = sessions.CreateSession(ctx, &apiv1.CreateSessionRequest{Agent: &apiv1.ResourceReference{Namespace: "kagent", Name: "nope"}, RequestId: "r"})
-	wantCode(t, err, codes.NotFound)
+	wantCode(t, err, codes.FailedPrecondition)
 
 	// Recorded headers.
 	r := c.RequestsFor(fakecontroller.MethodCreateSession)[0]

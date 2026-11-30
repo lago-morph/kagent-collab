@@ -60,7 +60,9 @@ type Agent struct {
 }
 
 // AddAgent registers an Agent; CreateSession and SendMessage only work for
-// registered Agents (others are NotFound, as on the real controller). It
+// registered Agents (CreateSession for any other is FailedPrecondition "Agent
+// does not have a ready prepared revision", as the real controller answers,
+// measured by e2e: P0/fake-fidelity). It
 // returns the Agent's UID.
 func (c *Controller) AddAgent(a Agent) string {
 	if a.UID == "" {
@@ -231,7 +233,7 @@ func (s *sessionServer) CreateSession(ctx context.Context, req *apiv1.CreateSess
 	defer c.mu.Unlock()
 	a := c.agents[ref.GetNamespace()+"/"+ref.GetName()]
 	if a == nil {
-		return nil, status.Error(codes.NotFound, "Agent not found")
+		return nil, status.Error(codes.FailedPrecondition, "Agent does not have a ready prepared revision")
 	}
 	created := c.newSessionLocked(a, req.GetName(), ctx.Value(principalKey{}).(string))
 	return &apiv1.CreateSessionResponse{Session: cloneSession(created.pb)}, nil

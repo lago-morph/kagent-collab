@@ -61,7 +61,7 @@ Rules:
 ### Setup
 
 - The cluster is the phase's laptop kind cluster `kagent-collab-p<n>`, built from scratch by `make demo-up demo-seed PHASE=<n>` ([deployment-spec.md](../deployment-spec.md)): `kind create cluster --name kagent-collab-p<n> --image "$(ai-sandbox-kind-image)" --config deploy/kind/kind-config.yaml` (kind 0.33.0, Kubernetes 1.37.0), `kagent install`, agentgateway with its tracing policy, otel-lgtm with collab-collector, the proxy, and from phase 5 (objects) the RustFS wiring and bucket. A new phase runs the earlier phases' e2e tests on its new cluster before building anything.
-- The tests run from the host against port-forwards: proxy `:8090`, controller `:8083`, Grafana/Tempo/Loki through the otel-lgtm Service.
+- The tests run from the host, in the pinned Go image (`hack/tool.sh --kube`: host networking, the cluster's own kubeconfig file read-only), against the demo port-forwards: proxy `:8090` and `kagent-edge` `:8088` (A2A as the owner). The controller's gRPC `:8083` is reached through an in-process client-go port-forward that closes with the test, and Tempo (`:3200`) and Loki (`:3100`) through the API server's service proxy to `otel-lgtm`, so no extra port-forward is left behind.
 - The API key comes from `~/.secrets/claude-api-key`. The test binary never prints it.
 - Every agent uses the kagent harness (Harness `kagent-default`) with Haiku, reasoning off, through the demo ModelConfig `collab-haiku` ([agents-and-harness.md](agents-and-harness.md)).
 - The prompts are written for the kagent harness, which has no large harness system prompt. Plan for prompt tuning in the first e2e run of each phase.
@@ -171,6 +171,7 @@ Each line is one e2e test (`e2e: P<n>/<case>`) unless it is marked `ui-e2e`. Pha
   - one trace for a demo action. Phase 0 has no demo buttons, so a request through the proxy's external entry is the demo action: its trace runs from the proxy's root span through the controller and the runtime turn to `mcp.tool/collab_whoami`. A request through `kagent-edge` gives one trace with agentgateway's span above the controller's;
   - Loki has lines from `kagent`, `ate-system`, `agentgateway-system` and the proxy.
 - `P0/identity-one-audience`, `P0/turn-end-lag` (S-OBS-3) and `P0/edge-routing`: see [plans/phase-0.md](../plans/phase-0.md) §6.
+- In Go, each `e2e: P0/<case>` is the subtest `TestP0/<case>` of `test/e2e/phase0` (run one with `make e2e PHASE=0 E2E_RUN='TestP0/whoami'`); `P0/telemetry` has the subtests `one-trace` (S-OBS-1 and the phase-0 S-OBS-2, 5 runs), `edge-trace` and `central-logs` (S-OBS-6). Measured numbers go to `test/e2e/out/results.json` and the node memory to `test/e2e/out/memory.json`.
 - `ui-e2e: P0/system-view`: `/ui/system` shows health all ok, the Agent list and at least one recent trace (from an external-entry request) with a working Grafana link.
 - `ui-e2e: P0/kagent-sidebar`: a proxy-created session shows in the kagent UI sidebar, through `kagent-front`.
 - `P0/fake-fidelity`: the fakecontroller's scripted calls succeed against the real controller.

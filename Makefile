@@ -17,10 +17,10 @@ PROXY_IMAGE ?= kagent-collab:$(GIT_SHA)
 
 export CLUSTER KUBECONFIG_FILE KIND_NODE_IMAGE MODEL_KEY_FILE PROXY_IMAGE PHASE
 
-.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed ui-e2e
+.PHONY: help test test-contract ui ui-test proxy-image demo-preflight bin/kagent demo-up demo-down demo-smoke demo-forward demo-status demo-reset demo-seed ui-e2e e2e acceptance
 
 help: ## list the targets
-	@grep -E '^[a-z/-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9/-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 # yarn install only when package.json or yarn.lock changed.
 ui/node_modules/.yarn-state.yml: ui/package.json ui/yarn.lock
@@ -50,6 +50,17 @@ ui-test: ui/node_modules/.yarn-state.yml ## ui-component tier: Vitest component 
 ui-e2e: ui/node_modules/.yarn-state.yml ## ui-e2e tier: Playwright (Chrome) against the live cluster $(CLUSTER); PHASE=n
 	$(TOOL) playwright env NODE_PATH=$(CURDIR)/ui/node_modules UI_E2E_PHASE=$(PHASE) \
 	  node_modules/.bin/playwright test -c $(CURDIR)/test/ui-e2e/playwright.config.ts
+
+# Serial, real Haiku, against the live cluster; checks its preconditions first
+# (context, /ui/api/health all ok, key file, snapshot.phase >= PHASE) and prints
+# the node's idle and peak memory. Results: test/e2e/out/.
+e2e: ## e2e tier: go test -tags e2e for phase $(PHASE) against $(CLUSTER), serially; E2E_RUN=regex
+	hack/e2e.sh
+
+# Phases are cumulative: e2e for every phase <= PHASE, then ui-e2e.
+acceptance: ## e2e for phases 0..$(PHASE), then ui-e2e; the phase's acceptance gate
+	E2E_PHASES="$(shell seq 0 $(PHASE))" hack/e2e.sh
+	$(MAKE) ui-e2e PHASE=$(PHASE)
 
 proxy-image: ## build kagent-collab:<git-sha> with plain docker build
 	docker build \
