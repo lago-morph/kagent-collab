@@ -151,6 +151,10 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `mcp.tool/<name>` | SERVER span per tool call. Child `identity.resolve` |
 | `a2a.enqueue` (PRODUCER), `a2a.deliver` (CONSUMER), `a2a.watch`, `channel.setup`, `channel.publish`, `demo.action/<name>` | spans |
 | `collab.session_id`, `collab.agent`, `collab.tool`, `collab.decision`, `collab.mode`, `error.code`, `gen_ai.conversation.id`, `gen_ai.agent.id`, `collab.message_id`, `collab.message_kind`, `collab.in_reply_to`, `collab.target_session_id`, `collab.target_agent`, `collab.root_id`, `collab.depth`, `collab.queue_depth`, `collab.parent_source`, `collab.identity.cache` (`hit`/`miss`, on `identity.resolve`) | span attributes |
+| `a2a.attempt` (with `outcome` = `busy`, `accepted` or `failed`, and `attempt` = n) | span event on `a2a.deliver` |
+| `a2a.task.id`, `a2a.task.state` | span attributes on `a2a.watch` (the same names as kagent's runtime `a2a.request` span) |
+| `collab.created_by`, `collab.parent_session_id`, `collab.session_name` (the readable name) | log attributes of `collab.session.created` |
+| `collab.message_id`, `collab.queued`, `collab.queue_position` | metadata on the external entry's response Message |
 | `collab.policy.decision`, `collab.policy.invalid`, `collab.kv.change`, `collab.object.fetch`, `collab.object.upload`, `collab.message.failed`, `collab.queue.changed`, `collab.turn.ended`, `collab.session.created`, `collab.demo.cache.changed` | log events (no message text) |
 | `channel.instance_created`, `channel.setup_failed`, `channel.publish` | channel log events |
 | `collab.link=session_previous` | span link attribute |

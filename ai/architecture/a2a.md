@@ -114,6 +114,7 @@ The same JSON-RPC body the controller accepts at the same path. Only the A2A `Se
 | `SendStreamingMessage`, `GetTask` or any other method | JSON-RPC error `-32004 UnsupportedOperation`, "use the controller at /agents on kagent-controller:8083" |
 
 - The response is an A2A **Message** (`role: agent`), never a Task. Fields: `contextId` = the session ID; one text part `accepted` or `queued`; metadata `collab.message_id`, `collab.queued`, `collab.queue_position`, `collab.channel_instance_id` (setup only).
+- Phase 0 (foundations) builds the minimal form (plans/phase-0.md T10): no queue, so a busy session's `-32004` goes back to the caller unchanged, and the response is always `accepted` with `taskId` = the task kagent created (a delivered message has a task), `collab.queued: false` and `collab.queue_position: 0`. The task's final parts stay in the proxy's message record; automatic replies come in phase 1 (A2A).
 - The caller keeps the `contextId` and sends later requests with it.
 - The external caller has no session, so the automatic reply stays in the proxy: it is recorded against the `message_id` and reported to the live view. The visualizer shows it (the review box, or the "reply to alert sender" row).
 - No policy check runs. The external caller is the UI user, not a session principal ([policy.md](policy.md)).

@@ -18,6 +18,7 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"kagent-collab/proxy/internal/a2a"
 	"kagent-collab/proxy/internal/admin"
 	"kagent-collab/proxy/internal/config"
 	"kagent-collab/proxy/internal/identity"
@@ -109,6 +110,13 @@ func run(configPath, addr string) error {
 	health := admin.NewHealth(admin.HealthOptions{Epoch: view.Epoch(), GrafanaBaseURL: cfg.GrafanaBaseURL, Controller: ident.Kagent})
 	go health.Run(ctx)
 	admin.Register(mux, admin.Options{View: view, Cache: recon.Cache(), Config: cfg, Health: health})
+	// T10: the external entry POST /agents/{namespace}/{name} and the task
+	// watcher, as the owner, reporting to the live view.
+	entry, err := a2a.New(ctx, a2a.Deps{Config: cfg.A2A, Controller: ident.Kagent, Sessions: ident.Directory, Agents: recon.Cache(), Sink: view})
+	if err != nil {
+		return err
+	}
+	mux.Handle(a2a.Route, entry)
 	compErr := make(chan error, 1) // the first component failure ends run with it
 	go func() {
 		if err := recon.Start(ctx); err != nil {
