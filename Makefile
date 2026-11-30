@@ -42,7 +42,8 @@ ui: ui/node_modules/.yarn-state.yml ## build the UI into internal/admin/uidist
 
 ui-test: ui/node_modules/.yarn-state.yml ## ui-component tier: Vitest component tests and Playwright with mocks
 	$(TOOL) yarn test:component
-	$(TOOL) playwright node_modules/.bin/playwright test --pass-with-no-tests tests/playwright
+	$(TOOL) yarn build
+	$(TOOL) playwright node_modules/.bin/playwright test
 
 proxy-image: ## build kagent-collab:<git-sha> with plain docker build
 	docker build \
