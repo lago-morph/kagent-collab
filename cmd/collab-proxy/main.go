@@ -19,6 +19,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"kagent-collab/proxy/internal/config"
+	"kagent-collab/proxy/internal/identity"
 	"kagent-collab/proxy/internal/policy"
 	"kagent-collab/proxy/internal/readiness"
 	"kagent-collab/proxy/internal/reconciler"
@@ -70,6 +71,11 @@ func run(configPath, addr string) error {
 	// Later tasks wire their components here: each registers its readiness
 	// input (readiness.InputJWKS, InputOwnerProbe, InputInformersSynced) and
 	// its routes on mux before Seal.
+	ident, err := identity.Setup(ctx, cfg, gate) // registers InputJWKS and InputOwnerProbe
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ident.Close() }()
 
 	// T7: the controller-runtime manager (Agent informer) and the policy
 	// engine. A manager failure ends run with that error (non-zero exit);

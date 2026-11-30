@@ -112,7 +112,9 @@ type OwnerAuth interface {
 
 Owner credentials are separate from the A2A protocol header: the A2A client in `internal/kagent` also sets `A2A-Version: 1.0` on every A2A JSON-RPC call, because the controller answers `-32009 VERSION_NOT_SUPPORTED` without it (phase-0 spike, [a2a.md](a2a.md)).
 
-Errors are typed: `ErrUnauthenticated`, `ErrNotFound`, `ErrUpstream`. The MCP layer maps them to error codes.
+Errors are typed: `ErrUnauthenticated`, `ErrNotFound`, `ErrUpstream`. Every error is an `*identity.Error` that matches one of them with `errors.Is` and already carries the proxy `Code` (`unauthenticated`, `not_found`, `unavailable`), `Retryable` and a plain-English `Message` with no token in it; the MCP layer copies them into the error object.
+
+`identity.ResolveRequest(ctx, resolver, r)` resolves an HTTP request from its `Authorization` values alone. `identity.Setup(ctx, cfg, gate)` wires the whole component in `cmd/collab-proxy` (token-file owner, kagent client, verifier, directory, resolver) and registers both readiness inputs.
 
 ## Verifier (ported `actor_jwt.go`)
 
@@ -237,7 +239,7 @@ Known limitation (Substrate #2208): after an actor is recreated under the same n
 `/readyz` turns true once, after all of these:
 
 - the first JWKS load succeeds;
-- one owner `ListSessions{limit: 1}` call succeeds;
+- one owner `ListSessions{limit: 1}` call succeeds (if the controller can't be reached yet, the probe asks again every 2 s; `Unauthenticated` ends it with the log line above and the proxy stays not ready);
 - the informers have synced ([crds.md](crds.md)).
 
 Later outages don't flip readiness. They show as degraded in the live view, and the calls they affect fail with `unavailable`. `/healthz` is liveness only.
