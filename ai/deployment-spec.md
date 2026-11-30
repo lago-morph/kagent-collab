@@ -75,7 +75,7 @@ The owner installs and manages kind, kubectl and Docker through ai-sandbox. Sess
 | Network | ghcr.io, cr.agentgateway.dev, raw.githubusercontent.com, github.com, Docker Hub, api.anthropic.com | first install |
 | Model key | `~/.secrets/claude-api-key` exists, mode 600 | `test -s ~/.secrets/claude-api-key` |
 | kagent CLI | `bin/kagent` v1.0.1, matching the SHA-256 pinned in the repo | `make bin/kagent` downloads it if missing; `bin/kagent version` |
-| Toolchain images | the pinned Go 1.27, Node 24 (yarn 4.9.0) and Playwright images that `hack/tool.sh` uses | `docker image inspect`, pulled on first use |
+| Toolchain images | the pinned Go 1.27, Node 24 (yarn 4.9.0) and Playwright images that `hack/tool.sh` uses | `docker image inspect`; if one is missing, preflight fails and says to run `hack/tool.sh pull` (the proxy image's distroless runtime base is checked the same way) |
 
 Notes:
 
@@ -469,6 +469,7 @@ Variables:
 - `CLUSTER=kagent-collab-p$(PHASE)`
 - `KIND_NODE_IMAGE`: the ai-sandbox pin, recorded in the repo (today `kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5`). On the laptop `demo-preflight` checks it equals `$(ai-sandbox-kind-image)`; on EC2, where that command doesn't exist, it is used as is.
 - `KUBECONFIG_FILE=$(HOME)/.kube/$(CLUSTER).yaml`
+- `MODEL_KEY_FILE=$(HOME)/.secrets/claude-api-key`: the model key file. `demo-preflight` checks it exists, is non-empty and has mode 600, without reading it; point it at a dummy path to test the failure message.
 - `DEMO_ENV=laptop|ec2`
 
 | Target | Does |

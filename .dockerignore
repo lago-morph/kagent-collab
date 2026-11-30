@@ -1,0 +1,13 @@
+.git
+.beads
+.claude
+ai
+retrospective
+bin
+test/e2e/out
+ui/node_modules
+ui/dist
+ui/.yarn
+ui/test-results
+ui/playwright-report
+internal/admin/uidist
