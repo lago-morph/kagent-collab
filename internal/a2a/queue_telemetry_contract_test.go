@@ -183,7 +183,7 @@ func TestOwnerOnEveryCall(t *testing.T) {
 		fakecontroller.Accept(fakecontroller.Completes(50*time.Millisecond, fakecontroller.TextReply("two"))),
 	)
 	first := e.send("echo-a", "first", "")
-	e.waitTurnEnd(string(first.TaskID))
+	e.waitTurnEnd(first)
 
 	// The queue path, on the same forwarder: a busy refusal, a retry, the watch.
 	fwd := e.entry.Forwarder()
@@ -207,9 +207,7 @@ func TestOwnerOnEveryCall(t *testing.T) {
 	e.fake.OnListSessions(fakecontroller.Step{})
 	e.fake.OnSendMessage(fakecontroller.Accept(fakecontroller.Completes(50*time.Millisecond, fakecontroller.TextReply("three"))))
 	resp := e.post("echo-a", sendBody(t, "with actor token", first.ContextID), map[string][]string{"Authorization": {"Bearer actor.jwt.token"}})
-	if resp.Error != nil {
-		t.Fatalf("entry error %+v", resp.Error)
-	}
+	e.waitTurnEnd(resultMessage(t, resp))
 
 	seen := map[string]bool{}
 	for _, r := range e.fake.Requests() {

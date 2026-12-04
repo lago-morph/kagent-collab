@@ -29,7 +29,9 @@ func TestValidate(t *testing.T) {
 	channel.Channel = &ChannelRef{Name: "kagent/platform-incidents", InstanceID: "i-1", PublishID: uuid.New()}
 	external := validSend()
 	external.From, external.ReplyTo = External, External
-	for name, m := range map[string]Message{"send": validSend(), "reply": reply, "channel": channel, "external send": external} {
+	externalParts := external
+	externalParts.Body, externalParts.Parts = "", []*a2a.Part{a2a.NewTextPart("x"), a2a.NewDataPart(map[string]any{"k": 1})}
+	for name, m := range map[string]Message{"send": validSend(), "reply": reply, "channel": channel, "external send": external, "external send with parts": externalParts} {
 		if err := m.Validate(); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -46,14 +48,20 @@ func TestValidate(t *testing.T) {
 		"bare agent name":        {func(m *Message) { m.From.Agent = "echo-a" }, "From"},
 		"negative hop":           {func(m *Message) { m.Hop = -1 }, "negative"},
 		"send without ReplyTo":   {func(m *Message) { m.ReplyTo = Endpoint{} }, "needs ReplyTo"},
-		"send with parts":        {func(m *Message) { m.Parts = []*a2a.Part{a2a.NewTextPart("x")} }, "has no Parts"},
-		"send with in_reply_to":  {func(m *Message) { m.InReplyTo = uuid.New() }, "has no Parts"},
-		"send with channel":      {func(m *Message) { m.Channel = &ChannelRef{} }, "kind=send has no Channel"},
-		"channel without ref":    {func(m *Message) { m.Kind = KindChannel }, "kind=channel needs Channel"},
-		"reply without task":     {func(m *Message) { *m = reply; m.TaskID = "" }, "needs InReplyTo and TaskID"},
-		"reply with body":        {func(m *Message) { *m = reply; m.Body = "x" }, "has no Body"},
-		"reply from external":    {func(m *Message) { *m = reply; m.From = External }, "callee"},
-		"reply with reply-to":    {func(m *Message) { *m = reply; m.ReplyTo = unitA }, "has no Body, Channel or ReplyTo"},
+		"send with parts":        {func(m *Message) { m.Parts = []*a2a.Part{a2a.NewTextPart("x")} }, "Parts only from the external entry"},
+		"external parts and body": {func(m *Message) {
+			m.From, m.ReplyTo, m.Parts = External, External, []*a2a.Part{a2a.NewTextPart("x")}
+		}, "Parts only from the external entry"},
+		"external empty parts": {func(m *Message) {
+			m.From, m.ReplyTo, m.Body, m.Parts = External, External, "", []*a2a.Part{}
+		}, "Parts only from the external entry"},
+		"send with in_reply_to": {func(m *Message) { m.InReplyTo = uuid.New() }, "has no InReplyTo or TaskID"},
+		"send with channel":     {func(m *Message) { m.Channel = &ChannelRef{} }, "kind=send has no Channel"},
+		"channel without ref":   {func(m *Message) { m.Kind = KindChannel }, "kind=channel needs Channel"},
+		"reply without task":    {func(m *Message) { *m = reply; m.TaskID = "" }, "needs InReplyTo and TaskID"},
+		"reply with body":       {func(m *Message) { *m = reply; m.Body = "x" }, "has no Body"},
+		"reply from external":   {func(m *Message) { *m = reply; m.From = External }, "callee"},
+		"reply with reply-to":   {func(m *Message) { *m = reply; m.ReplyTo = unitA }, "has no Body, Channel or ReplyTo"},
 	}
 	for name, c := range bad {
 		m := validSend()

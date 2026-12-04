@@ -250,10 +250,10 @@ func messageSpanAttrs(m Message) []attribute.KeyValue {
 }
 
 // bodyText is the model- or caller-written text of m, for the edge preview:
-// the body of a send or channel message, the text parts of a reply joined
-// for display.
+// the body of a send or channel message, the text parts of a reply (or of an
+// external-entry send with Parts) joined for display.
 func bodyText(m Message) string {
-	if m.Kind == KindReply {
+	if m.Parts != nil {
 		return liveview.DisplayText(m.Parts)
 	}
 	return m.Body
@@ -261,10 +261,11 @@ func bodyText(m Message) string {
 
 // displayText is the message's full text for GET /ui/api/messages/{id}: the
 // caller envelope line, a blank line, then the body (for a reply, its text
-// parts joined in order with no separator). Display only: the delivered
-// parts are out.Parts, unchanged.
+// parts joined in order with no separator; the same for an external-entry
+// send with Parts). Display only: the delivered parts are out.Parts,
+// unchanged.
 func displayText(m Message, out *a2a.Message) string {
-	if m.Kind == KindReply {
+	if m.Parts != nil {
 		return Envelope(m) + "\n\n" + liveview.DisplayText(m.Parts)
 	}
 	return liveview.DisplayText(out.Parts)

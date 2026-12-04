@@ -118,8 +118,10 @@ The same JSON-RPC body the controller accepts at the same path. Only the A2A `Se
 | `contextId` present | `LookupSession(agent, contextId)`, then enqueue into that session's queue, which queues if busy. |
 | `SendStreamingMessage`, `GetTask` or any other method | JSON-RPC error `-32004 UnsupportedOperation`, "use the controller at /agents on kagent-controller:8083" |
 
-- The response is an A2A **Message** (`role: agent`), never a Task. Fields: `contextId` = the session ID; one text part `accepted` or `queued`; metadata `collab.message_id`, `collab.queued`, `collab.queue_position`, `collab.channel_instance_id` (setup only).
-- Phase 0 (foundations) builds the minimal form (plans/phase-0.md T10): no queue, so a busy session's `-32004` goes back to the caller unchanged, and the response is always `accepted` with `taskId` = the task kagent created (a delivered message has a task), `collab.queued: false` and `collab.queue_position: 0`. The task's final parts stay in the proxy's message record; automatic replies come in phase 1 (A2A).
+- The response is an A2A **Message** (`role: agent`), never a Task. Fields: `contextId` = the session ID; one text part `accepted` (sent at once) or `queued` (waiting behind a delivery or turn in progress); metadata `collab.message_id`, `collab.queued`, `collab.queue_position` (0 when sent at once, else the 1-based place in the queue, as `Enqueue` returns it), `collab.channel_instance_id` (setup only). There is no `taskId`: the message may still wait in the queue, so its task may not exist yet. The task shows up later in the proxy's records (the `turn` event and `GET /ui/api/snapshot` turns, matched by `messageId`).
+- **Request body.** A request of exactly one plain text part (text only, with no filename, media type or metadata) becomes the message body: the caller envelope line, a blank line, then that text, as one text part. Any other shape (several parts, a data or file part, a text part with metadata) is forwarded with its parts unchanged after the proxy's own envelope part, which is then a text part of its own, as on a reply; `data` parts keep the JSON the request carried. Nothing in the request is joined, trimmed or dropped. The request's own `messageId` and message metadata are not forwarded: the proxy picks the `message_id`, and the outgoing metadata is the envelope's.
+- **In-process call.** The demo controls call `Entry.Submit(ctx, SubmitRequest{Namespace, Agent, SessionID, Name, Body | Parts})`, which the HTTP handler calls too, so a button press runs the same code. `Name` is the readable name of a created session (empty is `<agent>-<short_id>`; the demo controls pass `pr-<repo>-<short_id>`). It returns `SubmitResult{SessionID, MessageID, Created, Queued, Position, TraceID}` (the trace of the span in `ctx`, the `demo.action/*` span for a button) once the message is enqueued, or an `*EntryError` whose `Code` is the proxy error code. The HTTP handler's SERVER span stays the root of an agentgateway request's proxy spans, and its trace goes to the live view's recent traces, as in phase 0 (foundations).
+- History: phase 0 (foundations) built a minimal form (plans/phase-0.md T10) that sent straight to kagent with no queue, passed a busy session's `-32004` back to the caller and answered with the `taskId` kagent created. Phase 1 (A2A) replaced it with the form above.
 - The caller keeps the `contextId` and sends later requests with it.
 - The external caller has no session, so the automatic reply stays in the proxy: it is recorded against the `message_id` (the send's `MessageRecord.ReplyID` names the reply's own record) and reported to the live view as its text and a delivered `reply` edge to the visualizer. Nothing is sent to any session. `Forwarder.OnExternalReply` hands each such reply (`ExternalReply`: the reply `Message` with the callee's parts verbatim, the task state, the trace ID) to the demo controls, which turn `pr-reviewer`'s replies into reviews ([ui.md](ui.md)). The visualizer shows it (the review box, or the "reply to alert sender" row).
 - No policy check runs. The external caller is the UI user, not a session principal ([policy.md](policy.md)).
@@ -139,7 +141,7 @@ type Message struct {
     From        Endpoint      // sender Agent and session; External for the entry
     To          Endpoint      // target Agent and session
     Body        string        // send, channel: text after the envelope line
-    Parts       []*a2a.Part   // kind=reply: the callee's parts, verbatim, after the envelope part
+    Parts       []*a2a.Part   // kind=reply: the callee's parts; an external-entry send that is not one plain text part: the request's parts (Body empty). Verbatim, after the envelope part
     InReplyTo   uuid.UUID     // kind=reply: the message this answers (the publish ID for channel replies)
     TaskID      string        // kind=reply: the callee's task
     ReplyTo     Endpoint      // where the reply goes: the sender, or the channel writer; none on a reply
@@ -171,7 +173,7 @@ The proxy prefixes every message it delivers with one line. On `send` and `chann
 - `message=` is this message's `message_id`.
 - `channel=` appears only on `kind=channel`. The body is then the payload as compact JSON on one line.
 - `in_reply_to=` and `task=` appear only on `kind=reply`.
-- On a `reply`, the envelope line is a text part of its own, followed by the callee's parts, unchanged ([How replies work](#how-replies-work)).
+- On a `reply`, and on an external-entry `send` whose request was not exactly one plain text part ([External entry](#external-entry-post-agentsnamespacename-proxy-port-8090)), the envelope line is a text part of its own, followed by the callee's or the request's parts, unchanged ([How replies work](#how-replies-work)).
 - The envelope is plain text in the A2A message's first text part. The same fields also go in the A2A message `metadata`, with the line's values, for the optional kagent UI extension: `collab.agent` (agent=), `collab.session_id` (session=), `collab.message_kind` (kind=), `collab.message_id` (message=), `collab.channel` (channel=), `collab.in_reply_to` (in_reply_to=) and `collab.task_id` (task=).
 - The proxy never alters model-written content. A `send` or `channel` body, and every reply part, is forwarded exactly as written, even if it already starts with a `[collab]` line. The proxy only adds its own envelope part in front. Spoofed envelope lines are a known, accepted gap (not a secure demo).
 
@@ -296,7 +298,7 @@ Tool errors use the shared codes in [mcp-layer.md](mcp-layer.md#error-object).
 | `SendMessage`: any other error (any other `-32004` message included) or timeout | — | failed message: logged, failed edge, no reply |
 | `GetTask` error during a watch | — | keep polling; the watch has no age limit |
 
-External entry: `invalid_argument` → `-32602`, `not_found` → `-32001`, `failed_precondition` and `unavailable` → `-32603`, with `data.collab_code`. HTTP status is always 200, as JSON-RPC requires.
+External entry: `invalid_argument` → `-32602`, `not_found` → `-32001`, `failed_precondition`, `unavailable` and `internal` → `-32603`, all with `data.collab_code`; a method other than `SendMessage` → `-32004` with `invalid_argument`. A busy session is never an error: the message queues. HTTP status is always 200, as JSON-RPC requires.
 
 Everything here is in memory. A proxy restart loses queues, watches, provenance and recorded replies; `make demo-reset` starts again.
 
@@ -347,6 +349,10 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - No `contextId`, non-writer Agent: one session created. The response Message has `contextId` = the session ID.
 - With `contextId`: queued behind a busy session. The response has `collab.queued: true`.
 - `contextId` of another Agent → `-32001`. A streaming method → `-32004`.
+- A session busy with a turn the proxy did not start (kagent answers busy): the response is `accepted`, and the queue retries until kagent accepts.
+- A request of one plain text part becomes the body; any other shape is forwarded part for part, byte for byte, after the envelope part.
+- An external send earns a recorded automatic reply (envelope part, then the task's parts verbatim), handed to `OnExternalReply`; nothing is sent to any session.
+- `Entry.Submit` in-process: the caller's readable name on `CreateSession`, the result's trace is the span in `ctx`, a second submit to the running session is queued.
 - No `contextId`, writer Agent: handed to channel setup (see [channels.md](channels.md) tests).
 
 `a2a/owner`

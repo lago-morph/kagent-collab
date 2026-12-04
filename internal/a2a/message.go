@@ -81,8 +81,10 @@ type Message struct {
 	// Body is the text after the envelope line, for send and channel. It is
 	// model-written or caller-written and is forwarded exactly as given.
 	Body string
-	// Parts are, for kind=reply only, the callee's result parts
-	// (kagent.ResultParts), forwarded verbatim after the envelope part.
+	// Parts are forwarded verbatim after the envelope part: for kind=reply
+	// the callee's result parts (kagent.ResultParts); for an external-entry
+	// send whose request was not exactly one plain text part, the request's
+	// parts (then Body is empty).
 	Parts []*a2a.Part
 	// InReplyTo is, for kind=reply only, the message_id this answers (the
 	// publish ID for a channel delivery's reply).
@@ -137,8 +139,11 @@ func (m Message) Validate() error {
 		if m.ReplyTo == (Endpoint{}) {
 			errs = append(errs, fmt.Errorf("kind=%s needs ReplyTo", m.Kind))
 		}
-		if m.Parts != nil || m.InReplyTo != uuid.Nil || m.TaskID != "" {
-			errs = append(errs, fmt.Errorf("kind=%s has no Parts, InReplyTo or TaskID", m.Kind))
+		if m.InReplyTo != uuid.Nil || m.TaskID != "" {
+			errs = append(errs, fmt.Errorf("kind=%s has no InReplyTo or TaskID", m.Kind))
+		}
+		if m.Parts != nil && (m.Kind != KindSend || !m.From.IsExternal() || m.Body != "" || len(m.Parts) == 0) {
+			errs = append(errs, fmt.Errorf("kind=%s has Parts only from the external entry, non-empty and without Body", m.Kind))
 		}
 		if m.Kind == KindSend && m.Channel != nil {
 			errs = append(errs, errors.New("kind=send has no Channel"))

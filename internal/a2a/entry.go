@@ -1,12 +1,12 @@
-// Package a2a is the A2A forwarder (ai/architecture/a2a.md). Phase 0
-// (foundations) builds only its smallest part (plans/phase-0.md T10, owner
-// decision 4): the external entry POST /agents/{namespace}/{name} and the task
-// watcher, with no inbound queue, caller envelope, loop guard or automatic
-// replies. Phase 1 (A2A) grows it into the full forwarder.
+// Package a2a is the A2A forwarder (ai/architecture/a2a.md): the
+// per-session inbound queue, the caller envelope, provenance, the loop
+// guard, the task watcher and automatic replies, and the external entry POST
+// /agents/{namespace}/{name}, which enqueues through the forwarder
+// (Entry.Submit, also called in-process by the demo controls).
 //
-// A request through the external entry is the phase-0 demo action (owner
-// decision 8): its SERVER span is a root of the proxy's own, and its trace ID
-// goes to the live view's recent traces.
+// A request through the external entry is a root of the proxy's own: its
+// SERVER span has no parent in the proxy (only an incoming traceparent), and
+// its trace ID goes to the live view's recent traces.
 package a2a
 
 import (
@@ -94,8 +94,12 @@ const (
 	MetaQueuePosition = "collab.queue_position"
 )
 
-// AcceptedText is the one text part of the entry's response Message.
-const AcceptedText = "accepted"
+// The one text part of the entry's response Message: AcceptedText when the
+// message went out at once, QueuedText when it waits in the session's queue.
+const (
+	AcceptedText = "accepted"
+	QueuedText   = "queued"
+)
 
 // maxBodyBytes caps a request body.
 const maxBodyBytes = 1 << 20
@@ -243,102 +247,206 @@ func (e *Entry) handle(ctx context.Context, r *http.Request, namespace, name str
 	if params.Message == nil || len(params.Message.Parts) == 0 {
 		return req.ID, nil, invalidArgument("the message needs at least one part")
 	}
-	if _, err := e.agents.GetAgentMeta(ctx, namespace, name); err != nil {
-		if errors.Is(err, reconciler.ErrNotFound) {
-			return req.ID, nil, notFound("agent " + namespace + "/" + name + " not found")
-		}
-		return req.ID, nil, unavailable("agent cache unavailable")
+	if err := keepRequestData(req.Params, params.Message.Parts); err != nil {
+		return req.ID, nil, invalidArgument("params are not an A2A SendMessage request: " + err.Error())
 	}
-	msg, rerr := e.send(ctx, namespace, name, params.Message)
-	if rerr != nil {
-		return req.ID, nil, rerr
+	sr := SubmitRequest{Namespace: namespace, Agent: name, SessionID: params.Message.ContextID}
+	if text, ok := plainText(params.Message.Parts); ok {
+		sr.Body = text
+	} else {
+		sr.Parts = params.Message.Parts
+	}
+	res, err := e.Submit(ctx, sr)
+	if err != nil {
+		return req.ID, nil, toRPC(err)
+	}
+	text := AcceptedText
+	if res.Queued {
+		text = QueuedText
+	}
+	msg := &a2a.Message{
+		ID:        a2a.NewMessageID(),
+		Role:      a2a.MessageRoleAgent,
+		ContextID: res.SessionID,
+		Parts:     a2a.ContentParts{a2a.NewTextPart(text)},
+		Metadata:  map[string]any{MetaMessageID: res.MessageID, MetaQueued: res.Queued, MetaQueuePosition: res.Position},
 	}
 	return req.ID, a2a.StreamResponse{Event: msg}, nil
 }
 
-// send is the phase-0 forwarder path for one external message: find or
-// create the session, enqueue (record and report), deliver once, start the
-// watch. It returns the response Message.
-func (e *Entry) send(ctx context.Context, namespace, name string, in *a2a.Message) (*a2a.Message, *rpcError) {
-	agent := namespace + "/" + name
-	messageID := uuid.NewString()
-	traceID := trace.SpanContextFromContext(ctx).TraceID().String()
-	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String(AttrMessageID, messageID))
-
-	sessionID := in.ContextID
-	if sessionID == "" {
-		var rerr *rpcError
-		if sessionID, rerr = e.createSession(ctx, namespace, name, messageID, traceID); rerr != nil {
-			return nil, rerr
+// keepRequestData puts back each data part's content exactly as the request
+// carried it (json.RawMessage), as the kagent client does for task parts, so
+// numbers and keys go out unchanged when the parts are forwarded.
+func keepRequestData(params json.RawMessage, parts []*a2a.Part) error {
+	var shadow struct {
+		Message struct {
+			Parts []struct {
+				Data json.RawMessage `json:"data"`
+			} `json:"parts"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(params, &shadow); err != nil {
+		return err
+	}
+	if len(shadow.Message.Parts) != len(parts) {
+		return errors.New("part lists don't line up")
+	}
+	for i, p := range parts {
+		if p == nil {
+			continue
 		}
+		if _, ok := p.Content.(a2a.Data); ok {
+			p.Content = a2a.Data{Value: shadow.Message.Parts[i].Data}
+		}
+	}
+	return nil
+}
+
+// plainText reports whether parts is exactly one plain text part (text
+// content, no filename, media type or metadata) and returns its text. Such a
+// request becomes the message Body; any other shape is forwarded as its
+// parts, unchanged, after the envelope part, so nothing in it is dropped.
+func plainText(parts []*a2a.Part) (string, bool) {
+	if len(parts) != 1 || parts[0] == nil {
+		return "", false
+	}
+	p := parts[0]
+	text, ok := p.Content.(a2a.Text)
+	if !ok || text == "" || p.Filename != "" || p.MediaType != "" || len(p.Metadata) != 0 {
+		return "", false
+	}
+	return string(text), true
+}
+
+// SubmitRequest is one external message: what a SendMessage request through
+// POST /agents/{namespace}/{name} carries, and what the demo controls pass
+// in-process (ui.md "Demo-control endpoints").
+type SubmitRequest struct {
+	// Namespace and Agent name the target Agent.
+	Namespace, Agent string
+	// SessionID continues that session (the request's contextId). Empty
+	// creates a new session.
+	SessionID string
+	// Name is the readable name of a created session, as the kagent sidebar
+	// shows it. Empty is "<agent>-<short_id>" (the first 8 characters of the
+	// message_id). The demo controls pass their own, "pr-<repo>-<short_id>".
+	// Ignored with SessionID.
+	Name string
+	// Body is the message text after the caller envelope line. Set Body or
+	// Parts, not both.
+	Body string
+	// Parts are forwarded unchanged after the envelope part, for a request
+	// that is not exactly one plain text part.
+	Parts []*a2a.Part
+}
+
+// SubmitResult is what the entry did with a SubmitRequest.
+type SubmitResult struct {
+	SessionID string // the target session: created, or SubmitRequest.SessionID
+	MessageID string // the message_id, the in_reply_to of its automatic reply
+	Created   bool   // a new session was created for this message
+	Queued    bool   // Position > 0
+	Position  int    // 0 = sent at once; else the 1-based place in the session's queue
+	TraceID   string // the trace of the span in ctx (the entry's SERVER span, or demo.action/*)
+}
+
+// EntryError is a refused SubmitRequest. Code is the proxy error code
+// (data.collab_code on the HTTP entry): invalid_argument, not_found,
+// failed_precondition, unavailable or internal.
+type EntryError struct {
+	Code    string
+	Message string
+}
+
+func (e *EntryError) Error() string { return e.Code + ": " + e.Message }
+
+// Proxy error codes of EntryError (mcp-layer.md "Error object").
+const (
+	collabInvalidArgument    = "invalid_argument"
+	collabNotFound           = "not_found"
+	collabFailedPrecondition = "failed_precondition"
+	collabUnavailable        = "unavailable"
+	collabInternal           = "internal"
+)
+
+// Submit runs one external message through the forwarder. The HTTP entry
+// calls it for every SendMessage, and the demo controls call it in-process,
+// so a button press runs the same code (a2a.md "External entry").
+//
+// Without SessionID it creates a session as the owner (waiting up to
+// a2a.createTimeout), records its provenance (root, depth 0, role external),
+// then enqueues. With SessionID it checks the session belongs to the Agent
+// (another Agent's or an unknown session is not_found), then enqueues, which
+// queues behind a busy session. There is no policy check and no loop guard:
+// the sender is External (agent=external session=-), hop 0, and the target
+// session is the root. Submit returns once the message is enqueued; the
+// automatic reply is recorded later and handed to Forwarder.OnExternalReply.
+//
+// The span in ctx gets collab.message_id and collab.target_session_id, and
+// a2a.enqueue is its child. A refusal is *EntryError.
+func (e *Entry) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, error) {
+	switch {
+	case req.Namespace == "" || req.Agent == "":
+		return SubmitResult{}, &EntryError{Code: collabInvalidArgument, Message: "the target Agent needs a namespace and a name"}
+	case req.Body == "" && len(req.Parts) == 0:
+		return SubmitResult{}, &EntryError{Code: collabInvalidArgument, Message: "the message is empty"}
+	case req.Body != "" && len(req.Parts) != 0:
+		return SubmitResult{}, &EntryError{Code: collabInvalidArgument, Message: "set Body or Parts, not both"}
+	}
+	agent := req.Namespace + "/" + req.Agent
+	if _, err := e.agents.GetAgentMeta(ctx, req.Namespace, req.Agent); err != nil {
+		if errors.Is(err, reconciler.ErrNotFound) {
+			return SubmitResult{}, &EntryError{Code: collabNotFound, Message: "agent " + agent + " not found"}
+		}
+		return SubmitResult{}, &EntryError{Code: collabUnavailable, Message: "agent cache unavailable"}
+	}
+	messageID := uuid.New()
+	span := trace.SpanFromContext(ctx)
+	traceID := span.SpanContext().TraceID().String()
+	span.SetAttributes(attribute.String(AttrMessageID, messageID.String()))
+
+	res := SubmitResult{SessionID: req.SessionID, MessageID: messageID.String(), TraceID: traceID}
+	if res.SessionID == "" {
+		name := req.Name
+		if name == "" {
+			name = req.Agent + "-" + res.MessageID[:8]
+		}
+		id, err := e.createSession(ctx, req.Namespace, req.Agent, name, res.MessageID, traceID)
+		if err != nil {
+			return SubmitResult{}, err
+		}
+		res.SessionID, res.Created = id, true
 	} else {
-		info, err := e.sessions.LookupSession(ctx, identity.AgentRef{Namespace: namespace, Name: name}, sessionID)
+		info, err := e.sessions.LookupSession(ctx, identity.AgentRef{Namespace: req.Namespace, Name: req.Agent}, res.SessionID)
 		if err != nil {
 			var ie *identity.Error
 			if errors.As(err, &ie) && ie.Code == identity.CodeNotFound {
-				return nil, notFound("session " + sessionID + " not found for agent " + agent)
+				return SubmitResult{}, &EntryError{Code: collabNotFound, Message: "session " + res.SessionID + " not found for agent " + agent}
 			}
-			return nil, unavailable("session lookup unavailable")
+			return SubmitResult{}, &EntryError{Code: collabUnavailable, Message: "session lookup unavailable"}
 		}
 		e.knowSession(ctx, info, traceID)
 	}
-	span.SetAttributes(attribute.String(AttrTargetSessionID, sessionID))
+	span.SetAttributes(attribute.String(AttrTargetSessionID, res.SessionID))
 
-	// a2a.enqueue: phase 0 has no queue, so the message is delivered at once,
-	// but the span pair is kept so phase 1 (A2A) only adds the queue between.
-	_, enq := telemetry.StartSpan(ctx, SpanEnqueue, append(messageAttrs(messageID, agent, sessionID),
-		attribute.String(AttrRootID, sessionID),
-		attribute.Int(AttrDepth, 0),
-	), trace.WithSpanKind(trace.SpanKindProducer))
-	enqSC := enq.SpanContext()
-	enq.End()
-
-	now := time.Now()
-	e.records.putMessage(MessageRecord{
-		ID: messageID, Kind: liveview.KindSend, Agent: agent, SessionID: sessionID,
-		Parts: in.Parts, TraceID: traceID, At: now,
-	})
-	text := liveview.DisplayText(in.Parts)
-	e.sink.Message(liveview.Message{ID: messageID, Text: text, TraceID: traceID})
-	edge := liveview.Edge{
-		ID: messageID, Kind: liveview.KindSend,
-		From:    liveview.Endpoint{Actor: liveview.ActorVisualizer},
-		To:      liveview.Endpoint{Session: sessionID, Agent: agent},
-		Status:  liveview.StatusQueued,
-		Preview: liveview.Preview(text), At: liveview.At(now), TraceID: traceID,
+	m := Message{
+		ID: messageID, Kind: KindSend, From: External,
+		To:   Endpoint{Agent: agent, Session: res.SessionID},
+		Body: req.Body, Parts: req.Parts, ReplyTo: External, Hop: 0, Root: res.SessionID,
 	}
-	e.sink.Edge(edge)
-
-	task, rerr := e.deliver(ctx, enqSC, namespace, name, sessionID, messageID, in, &edge)
-	if rerr != nil {
-		return nil, rerr
+	pos, err := e.fwd.Enqueue(ctx, m)
+	if err != nil {
+		return SubmitResult{}, &EntryError{Code: collabInternal, Message: err.Error()}
 	}
-	reply := &a2a.Message{
-		ID:        a2a.NewMessageID(),
-		Role:      a2a.MessageRoleAgent,
-		ContextID: sessionID,
-		TaskID:    task.ID,
-		Parts:     a2a.ContentParts{a2a.NewTextPart(AcceptedText)},
-		Metadata:  map[string]any{MetaMessageID: messageID, MetaQueued: false, MetaQueuePosition: 0},
-	}
-	return reply, nil
-}
-
-func messageAttrs(messageID, agent, sessionID string) []attribute.KeyValue {
-	return []attribute.KeyValue{
-		attribute.String(AttrMessageID, messageID),
-		attribute.String(AttrMessageKind, liveview.KindSend),
-		attribute.String(AttrTargetAgent, agent),
-		attribute.String(AttrTargetSessionID, sessionID),
-	}
+	res.Position, res.Queued = pos, pos > 0
+	return res, nil
 }
 
 // createSession creates a session as the owner for an external message,
-// waiting up to a2a.createTimeout, then records and reports it.
-func (e *Entry) createSession(ctx context.Context, namespace, name, messageID, traceID string) (string, *rpcError) {
+// waiting up to a2a.createTimeout, then records its provenance (root, depth
+// 0, role external) and reports it.
+func (e *Entry) createSession(ctx context.Context, namespace, name, readable, messageID, traceID string) (string, error) {
 	agent := namespace + "/" + name
-	readable := name + "-" + messageID[:8]
 	cctx, cancel := context.WithTimeout(ctx, e.cfg.CreateTimeout)
 	defer cancel()
 	sess, err := e.ctrl.CreateSession(cctx, kagent.CreateSessionRequest{
@@ -352,7 +460,7 @@ func (e *Entry) createSession(ctx context.Context, namespace, name, messageID, t
 	if _, _, err := e.prov.Record(ctx, SessionRecord{
 		SessionID: id, Agent: agent, Name: readable, CreatedByProxy: true, Root: id, Depth: 0, Role: RoleExternal,
 	}, traceID); err != nil {
-		return "", &rpcError{Code: codeInternal, Message: "CreateSession returned no session ID", collab: collabInternal}
+		return "", &EntryError{Code: collabInternal, Message: "CreateSession returned no session ID"}
 	}
 	return id, nil
 }
@@ -368,84 +476,9 @@ func (e *Entry) knowSession(ctx context.Context, info identity.SessionInfo, trac
 	}, traceID)
 }
 
-// deliver makes the one SendMessage of a message under a2a.deliver, a child
-// of the a2a.enqueue span. Phase 0 has no queue: a busy session's -32004 goes
-// back to the caller unchanged, and is not retried.
-func (e *Entry) deliver(ctx context.Context, enqSC trace.SpanContext, namespace, name, sessionID, messageID string, in *a2a.Message, edge *liveview.Edge) (*a2a.Task, *rpcError) {
-	agent := namespace + "/" + name
-	opts := []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer)}
-	if prev, ok := e.records.previousDelivery(sessionID); ok {
-		opts = append(opts, trace.WithLinks(trace.Link{SpanContext: prev, Attributes: []attribute.KeyValue{attribute.String(AttrLink, LinkSessionPrevious)}}))
-	}
-	dctx, span := telemetry.StartSpan(trace.ContextWithSpanContext(ctx, enqSC), SpanDeliver,
-		append(messageAttrs(messageID, agent, sessionID), attribute.String(AttrRootID, sessionID), attribute.Int(AttrDepth, 0)), opts...)
-	deliverSC := span.SpanContext()
-	e.records.setPreviousDelivery(sessionID, deliverSC)
-
-	out := &a2a.Message{
-		ID:        messageID,
-		Role:      a2a.MessageRoleUser,
-		ContextID: sessionID,
-		Parts:     in.Parts,
-		Metadata:  in.Metadata,
-	}
-	edge.Attempts = 1
-	task, err := e.ctrl.SendMessage(dctx, namespace, name, out)
-	if err != nil {
-		outcome := OutcomeFailed
-		if errors.Is(err, kagent.ErrBusy) {
-			outcome = OutcomeBusy
-		}
-		span.AddEvent(EventAttempt, trace.WithAttributes(attribute.String(AttrOutcome, outcome), attribute.Int(AttrAttempt, 1)))
-		rerr := mapSendError(err)
-		span.SetAttributes(attribute.String(AttrErrorCode, rerr.collabCode()))
-		if outcome == OutcomeFailed {
-			telemetry.Event(dctx, EventMessageFailed,
-				slog.String(AttrMessageID, messageID),
-				slog.String(AttrTargetAgent, agent),
-				slog.String(AttrTargetSessionID, sessionID),
-				slog.String(AttrErrorCode, rerr.collabCode()),
-				slog.String("error", err.Error()),
-			)
-		}
-		telemetry.EndSpan(span, err)
-		edge.Status = liveview.StatusFailed
-		e.sink.Edge(*edge)
-		return nil, rerr
-	}
-	span.AddEvent(EventAttempt, trace.WithAttributes(attribute.String(AttrOutcome, OutcomeAccepted), attribute.Int(AttrAttempt, 1)))
-	span.SetAttributes(attribute.String(AttrTaskID, string(task.ID)))
-	span.End()
-
-	now := time.Now()
-	traceID := edge.TraceID
-	edge.Status = liveview.StatusDelivered
-	edge.DeliveredAt = liveview.At(now).Ptr()
-	e.sink.Edge(*edge)
-	taskID := string(task.ID)
-	e.records.updateMessage(messageID, func(m *MessageRecord) {
-		m.TaskID, m.TaskState = taskID, task.Status.State
-	})
-	e.records.StartTurn(sessionID, Turn{MessageID: messageID, Root: sessionID, Hop: 0, Deliver: deliverSC})
-	if view, ok := e.records.updateView(sessionID, func(s *liveview.Session) {
-		s.State = liveview.StateWorking
-		s.LastTurnAt = liveview.At(now).Ptr()
-		s.LastTraceID = traceID
-	}); ok {
-		e.sink.Session(view)
-	}
-	turn := liveview.Turn{
-		Session: sessionID, TaskID: taskID, MessageID: messageID,
-		State: string(task.Status.State), Start: liveview.At(now), TraceID: traceID,
-	}
-	e.sink.Turn(turn)
-	go e.fwd.watch(watchedTurn{agent: agent, deliver: deliverSC, turn: turn})
-	return task, nil
-}
-
-// JSON-RPC and proxy error codes of the entry (a2a.md "Errors": HTTP status
-// is always 200; invalid_argument -32602, not_found -32001,
-// failed_precondition and unavailable -32603, with data.collab_code).
+// JSON-RPC codes of the entry (a2a.md "Errors": HTTP status is always 200;
+// invalid_argument -32602, not_found -32001, failed_precondition,
+// unavailable and internal -32603, all with data.collab_code).
 const (
 	codeParseError     = -32700
 	codeInvalidRequest = -32600
@@ -455,24 +488,14 @@ const (
 	// codeUnsupportedOperation is A2A's UnsupportedOperation, the answer to
 	// any method other than SendMessage.
 	codeUnsupportedOperation = -32004
-
-	collabInvalidArgument    = "invalid_argument"
-	collabNotFound           = "not_found"
-	collabFailedPrecondition = "failed_precondition"
-	collabUnavailable        = "unavailable"
-	collabConflict           = "conflict"
-	collabInternal           = "internal"
 )
 
-// rpcError is a JSON-RPC error answered by the entry. A controller error
-// (passthrough) goes out exactly as received: code, message and data. The
-// entry's own errors carry collab in data.collab_code.
+// rpcError is a JSON-RPC error answered by the entry, with collab in
+// data.collab_code.
 type rpcError struct {
-	Code        int
-	Message     string
-	Data        json.RawMessage
-	collab      string // the proxy error code: data.collab_code and error.code
-	passthrough bool
+	Code    int
+	Message string
+	collab  string // the proxy error code: data.collab_code and error.code
 }
 
 func (e *rpcError) collabCode() string {
@@ -486,46 +509,39 @@ func invalidArgument(msg string) *rpcError {
 	return &rpcError{Code: codeInvalidParams, Message: msg, collab: collabInvalidArgument}
 }
 
-func notFound(msg string) *rpcError {
-	return &rpcError{Code: codeNotFound, Message: msg, collab: collabNotFound}
-}
-
-func unavailable(msg string) *rpcError {
-	return &rpcError{Code: codeInternal, Message: msg, collab: collabUnavailable}
+// toRPC maps a Submit error to its JSON-RPC error.
+func toRPC(err error) *rpcError {
+	var se *EntryError
+	if !errors.As(err, &se) {
+		return &rpcError{Code: codeInternal, Message: err.Error(), collab: collabInternal}
+	}
+	code := codeInternal
+	switch se.Code {
+	case collabInvalidArgument:
+		code = codeInvalidParams
+	case collabNotFound:
+		code = codeNotFound
+	}
+	return &rpcError{Code: code, Message: se.Message, collab: se.Code}
 }
 
 // mapCreateError maps a failed CreateSession (a2a.md "Errors"): the Agent gone
 // is not_found, not ready failed_precondition, and no answer within
 // a2a.createTimeout or anything else unavailable.
-func mapCreateError(cctx context.Context, err error) *rpcError {
+func mapCreateError(cctx context.Context, err error) *EntryError {
 	if cctx.Err() != nil {
-		return unavailable("CreateSession did not answer within a2a.createTimeout")
+		return &EntryError{Code: collabUnavailable, Message: "CreateSession did not answer within a2a.createTimeout"}
 	}
 	switch status.Code(err) {
 	case grpccodes.NotFound:
-		return notFound("agent not found by the controller")
+		return &EntryError{Code: collabNotFound, Message: "agent not found by the controller"}
 	case grpccodes.FailedPrecondition:
-		return &rpcError{Code: codeInternal, Message: "agent not ready", collab: collabFailedPrecondition}
+		return &EntryError{Code: collabFailedPrecondition, Message: "agent not ready"}
 	case grpccodes.InvalidArgument:
-		return invalidArgument("CreateSession refused the request (InvalidArgument)")
+		return &EntryError{Code: collabInvalidArgument, Message: "CreateSession refused the request (InvalidArgument)"}
 	default:
-		return unavailable("CreateSession unavailable (" + status.Code(err).String() + ")")
+		return &EntryError{Code: collabUnavailable, Message: "CreateSession unavailable (" + status.Code(err).String() + ")"}
 	}
-}
-
-// mapSendError maps a failed SendMessage. A JSON-RPC error from the
-// controller, the busy signal included, goes back unchanged: code, message
-// and data. Anything else (HTTP status, transport) is unavailable.
-func mapSendError(err error) *rpcError {
-	var re *kagent.RPCError
-	if errors.As(err, &re) {
-		out := &rpcError{Code: re.Code, Message: re.Message, Data: re.Data, passthrough: true}
-		if re.Code == kagent.CodeBusy {
-			out.collab = collabConflict
-		}
-		return out
-	}
-	return unavailable("SendMessage to the controller failed")
 }
 
 // writeRPC writes a JSON-RPC response, always with HTTP 200.
@@ -540,10 +556,8 @@ func writeRPC(w http.ResponseWriter, id json.RawMessage, result any, rerr *rpcEr
 		Error   *rpcErrorBody   `json:"error,omitempty"`
 	}{JSONRPC: "2.0", ID: id}
 	if rerr != nil {
-		body := &rpcErrorBody{Code: rerr.Code, Message: rerr.Message, Data: rerr.Data}
-		if !rerr.passthrough && rerr.collab != "" {
-			body.Data, _ = json.Marshal(map[string]string{"collab_code": rerr.collab})
-		}
+		body := &rpcErrorBody{Code: rerr.Code, Message: rerr.Message}
+		body.Data, _ = json.Marshal(map[string]string{"collab_code": rerr.collabCode()})
 		resp.Error = body
 	} else {
 		resp.Result = result

@@ -64,12 +64,15 @@ func testCreateThenSend(t *testing.T) {
 	if err != nil || rpcErr != nil {
 		t.Fatalf("external entry with contextId: %v %v", rpcErr, err)
 	}
-	if second.SessionID != first.SessionID || second.TaskID == first.TaskID {
-		t.Fatalf("second send went to session %s task %s, want session %s and a new task", second.SessionID, second.TaskID, first.SessionID)
+	if second.SessionID != first.SessionID || second.MessageID == first.MessageID {
+		t.Fatalf("second send went to session %s message %s, want session %s and a new message", second.SessionID, second.MessageID, first.SessionID)
 	}
 	turn2, err := p.WaitTurn(ctx, second)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if turn2.TaskID == turn1.TaskID {
+		t.Fatalf("second send ran in task %s again, want a new task", turn2.TaskID)
 	}
 	c.Action(turn2.TraceID)
 
@@ -100,7 +103,7 @@ func testCreateThenSend(t *testing.T) {
 	}
 
 	// Both tasks terminal, as the owner reads them.
-	for _, tk := range []string{first.TaskID, second.TaskID} {
+	for _, tk := range []string{turn1.TaskID, turn2.TaskID} {
 		task, err := k.GetTask(ctx, "kagent", "echo-b", tk)
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +116,7 @@ func testCreateThenSend(t *testing.T) {
 	// The live view streamed the session and both turns' ends.
 	seenSession, turnEnds := false, map[string]bool{}
 	deadline := time.After(5 * time.Second)
-	for !(seenSession && turnEnds[first.TaskID] && turnEnds[second.TaskID]) {
+	for !(seenSession && turnEnds[turn1.TaskID] && turnEnds[turn2.TaskID]) {
 		select {
 		case ev, ok := <-events:
 			if !ok {

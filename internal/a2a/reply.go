@@ -53,8 +53,7 @@ func (f *Forwarder) OnExternalReply(fn func(ctx context.Context, r ExternalReply
 
 // reply sends the automatic reply for a turn that has ended, inside the
 // callee's a2a.watch (ctx): for a send or channel message only, never for a
-// reply, and never for a turn the phase-0 entry path started (w.msg empty).
-// The reply is NewReply's: the envelope part, then result verbatim. A
+// reply. The reply is NewReply's: the envelope part, then result verbatim. A
 // session caller gets it through its own queue (Enqueue, so a2a.enqueue is a
 // child of a2a.watch); an external caller's reply is recorded and reported.
 func (f *Forwarder) reply(ctx context.Context, w watchedTurn, task *a2a.Task, result []*a2a.Part, at time.Time) {
