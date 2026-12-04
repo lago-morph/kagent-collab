@@ -20,8 +20,7 @@ import (
 var watchHistoryLength = 1
 
 // watchedTurn is one task the forwarder started: the message whose
-// delivery started it (zero for the phase-0 external entry, which delivers
-// without the queue until T4), the target Agent "namespace/name", the
+// delivery started it, the target Agent "namespace/name", the
 // delivery's a2a.deliver span context, and the live-view turn as started.
 type watchedTurn struct {
 	msg     Message
