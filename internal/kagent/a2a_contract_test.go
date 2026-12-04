@@ -180,9 +180,9 @@ func TestBusyIsErrBusy(t *testing.T) {
 	assertA2AHeaders(t, e)
 }
 
-// contract: kagent/busy. Only -32004 "resource conflict" is the busy signal.
-// The other -32004 answers of kagent v1.0.1 and -32009 are plain errors that
-// keep their code, message and data.
+// contract: kagent/busy. -32004 "resource conflict" and -32004 "input was
+// not accepted" are the busy signal. The other -32004 answers of kagent
+// v1.0.1 and -32009 are plain errors that keep their code, message and data.
 func TestBusySignal(t *testing.T) {
 	e := newEnv(t)
 	e.fake.OnSendMessage(
@@ -200,7 +200,7 @@ func TestBusySignal(t *testing.T) {
 	}{
 		{kagent.CodeBusy, "resource conflict", "UNSUPPORTED_OPERATION", true},
 		{kagent.CodeBusy, "Session cannot accept work during a lifecycle operation", "UNSUPPORTED_OPERATION", false},
-		{kagent.CodeBusy, "input was not accepted; retry after the session becomes available", "KAGENT_SEND_NOT_ACCEPTED", false},
+		{kagent.CodeBusy, "input was not accepted; retry after the session becomes available", "KAGENT_SEND_NOT_ACCEPTED", true},
 		{kagent.CodeBusy, "Agent has no successful revision", "UNSUPPORTED_OPERATION", false},
 		{kagent.CodeVersionNotSupported, "resource conflict", "VERSION_NOT_SUPPORTED", false},
 	} {
