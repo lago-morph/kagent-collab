@@ -231,6 +231,38 @@ export interface ErrorBody {
   error: { code: string; message: string };
 }
 
+// The demo controls (architecture/ui.md "Demo-control endpoints"), from phase 1 (A2A).
+
+export type Repo = "A" | "B";
+
+/** POST /ui/api/demo/pr body. */
+export interface DemoPrRequest {
+  repo: Repo;
+}
+
+/** POST /ui/api/demo/pr answer, 202 once the PR request is in the session's queue. */
+export interface DemoPrResponse {
+  actionId: string;
+  traceId: TraceId; // the demo.action/pr trace, for the toast
+  messageId: MessageId; // the review's in_reply_to
+  repo: Repo;
+  pr: number;
+  sessionId: SessionId;
+  created: boolean; // this click created the repo's session
+  queued: boolean; // queuePosition > 0
+  queuePosition: number; // 0 = sent at once; else the 1-based place in the session's queue ("queued n")
+}
+
+/** POST /ui/api/demo/forget-sessions body; "incident" does nothing until phase 3 (channels). */
+export interface ForgetSessionsRequest {
+  scenario: "pr" | "incident";
+}
+
+/** POST /ui/api/demo/forget-sessions answer (200). */
+export interface ForgetSessionsResponse {
+  caches: DemoCaches;
+}
+
 /** Every SSE event type and its data (architecture/ui.md, the events table). */
 export interface EventData {
   session: Session;
@@ -500,6 +532,20 @@ export const isQueue = shape<Queue>({
 export const isMessageText = shape<MessageText>({ id: isStr, text: isStr, traceId: isStr });
 
 export const isErrorBody = shape<ErrorBody>({ error: shape({ code: isStr, message: isStr }) });
+
+export const isDemoPrResponse = shape<DemoPrResponse>({
+  actionId: isStr,
+  traceId: isStr,
+  messageId: isStr,
+  repo: oneOf<Repo>("A", "B"),
+  pr: isNum,
+  sessionId: isStr,
+  created: isBool,
+  queued: isBool,
+  queuePosition: isNum,
+});
+
+export const isForgetSessionsResponse = shape<ForgetSessionsResponse>({ caches: isDemoCaches });
 
 /** The data guard for each event type. */
 export const EVENT_GUARDS: { [K in EventType]: Guard<EventData[K]> } = {

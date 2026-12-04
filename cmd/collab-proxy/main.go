@@ -119,7 +119,10 @@ func run(configPath, addr string) error {
 	}
 	mux.Handle(mcp.Path, mcpServer)
 
-	admin.Register(mux, admin.Options{View: view, Cache: recon.Cache(), Config: cfg, Health: health, Queues: entry.Forwarder()})
+	// The demo controls (POST /ui/api/demo/*) call the entry in-process and
+	// hear pr-reviewer's automatic replies through the forwarder.
+	admin.Register(mux, admin.Options{View: view, Cache: recon.Cache(), Config: cfg, Health: health, Queues: entry.Forwarder(),
+		Entry: entry, Replies: entry.Forwarder()})
 	mux.Handle(a2a.Route, entry)
 	compErr := make(chan error, 1) // the first component failure ends run with it
 	go func() {
