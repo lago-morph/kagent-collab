@@ -64,7 +64,28 @@ const (
 	StatusQueued    = "queued"
 	StatusDelivered = "delivered"
 	StatusFailed    = "failed"
+	// StatusRefused is a send the loop guard refused: it was never enqueued
+	// or sent, and Edge.LoopGuard says which limit stopped it.
+	StatusRefused = "refused"
 )
+
+// LoopGuard.Limit values (a2a.md "Loop guard"; the quota_exceeded
+// details.limit).
+const (
+	LimitMaxDepth         = "max_depth"
+	LimitMaxFanoutPerRoot = "max_fanout_per_root"
+)
+
+// LoopGuard is the loop-guard refusal on a refused edge: the limit, the
+// value the send would have reached, the configured maximum and the chain's
+// root. The visualizer shows it as a warning-pill row, for example "Loop
+// guard: depth 9 > max 8, not sent" (ui-spec §4.2).
+type LoopGuard struct {
+	Limit  string `json:"limit"`  // LimitMaxDepth | LimitMaxFanoutPerRoot
+	Value  int    `json:"value"`  // the hop, or the sessions created under the root, the send would reach
+	Max    int    `json:"max"`    // a2a.loopGuard.maxDepth or a2a.loopGuard.maxFanoutPerRoot
+	RootID string `json:"rootId"` // the chain's root session
+}
 
 // ActorVisualizer is Endpoint.Actor for the external caller (the visualizer,
 // or any external-entry request).
@@ -139,7 +160,10 @@ type ChannelRef struct {
 }
 
 // Edge is one message that passed through the proxy's forwarder (event
-// "edge", upsert by ID; Status moves queued to delivered or failed).
+// "edge", upsert by ID; Status moves queued to delivered or failed). A send
+// the loop guard refused is one edge in status refused with LoopGuard set:
+// it is never queued, and its To has no session when the send would have
+// created one.
 type Edge struct {
 	ID          string      `json:"id"`   // collab message_id
 	Kind        string      `json:"kind"` // Kind*
@@ -148,7 +172,8 @@ type Edge struct {
 	InReplyTo   string      `json:"inReplyTo,omitempty"` // replies only
 	TaskID      string      `json:"taskId,omitempty"`    // replies only
 	Channel     *ChannelRef `json:"channel,omitempty"`
-	Status      string      `json:"status"` // Status*
+	Status      string      `json:"status"`              // Status*
+	LoopGuard   *LoopGuard  `json:"loopGuard,omitempty"` // refused only
 	Attempts    int         `json:"attempts"`
 	Preview     string      `json:"preview"` // Preview(text)
 	At          Time        `json:"at"`

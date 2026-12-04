@@ -21,10 +21,12 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/trace"
 
+	"kagent-collab/proxy/internal/a2a"
 	"kagent-collab/proxy/internal/authn"
 	"kagent-collab/proxy/internal/config"
 	"kagent-collab/proxy/internal/identity"
 	"kagent-collab/proxy/internal/kagent"
+	"kagent-collab/proxy/internal/liveview"
 	"kagent-collab/proxy/internal/mcp"
 	"kagent-collab/proxy/internal/policy"
 	"kagent-collab/proxy/internal/reconciler"
@@ -113,18 +115,59 @@ type env struct {
 	cache    *recordingCache
 	cfg      config.Config
 	turns    mcp.TurnContexts
-	spans    *spanrecorder.Recorder
-	swap     *swapHandler
-	server   *mcp.Server
-	url      string
-	uidA     string
-	uidB     string
+	a2a      mcp.A2ASender
+	// fwd, with withForwarder, is a real A2A forwarder on the env's
+	// fakecontroller: the MCP layer's A2ASender and TurnContexts.
+	fwd     *a2a.Forwarder
+	wantFwd bool
+	view    *liveview.View
+	spans   *spanrecorder.Recorder
+	swap    *swapHandler
+	server  *mcp.Server
+	url     string
+	uidA    string
+	uidB    string
 }
 
 type envOpt func(*env)
 
 func withConfig(f func(*config.Config)) envOpt { return func(e *env) { f(&e.cfg) } }
 func withTurns(t mcp.TurnContexts) envOpt      { return func(e *env) { e.turns = t } }
+func withA2A(s mcp.A2ASender) envOpt           { return func(e *env) { e.a2a = s } }
+
+// withForwarder wires a real A2A forwarder as a2a_send and the running-turn
+// source, with mcp.tools [core, a2a] (phase 1).
+func withForwarder() envOpt { return func(e *env) { e.wantFwd = true } }
+
+// buildForwarder makes the real forwarder on the env's fakecontroller, the
+// real owner lookup shim, the recording Agent cache and the open policy
+// engine, reporting to a real live view.
+func (e *env) buildForwarder() {
+	e.t.Helper()
+	client, err := kagent.New(kagent.Config{ControllerAddr: e.fake.Addr(), Owner: e.owner, IdentityTimeout: 5 * time.Second})
+	if err != nil {
+		e.t.Fatalf("kagent.New: %v", err)
+	}
+	e.t.Cleanup(func() { _ = client.Close() })
+	engine, err := policy.New(e.cfg.Policy.Mode, e.cache)
+	if err != nil {
+		e.t.Fatalf("policy.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.t.Cleanup(cancel)
+	cfg := e.cfg.A2A
+	cfg.Watch.PollInterval = 50 * time.Millisecond
+	e.view = liveview.New(liveview.Options{})
+	e.fwd, err = a2a.NewForwarder(ctx, a2a.Deps{
+		Config: cfg, Controller: client, Sessions: identity.NewDirectory(client, e.owner, nil),
+		Agents: e.cache, Policy: engine, Sink: e.view,
+	})
+	if err != nil {
+		e.t.Fatalf("NewForwarder: %v", err)
+	}
+	e.a2a, e.turns = e.fwd, e.fwd
+	e.cfg.MCP.Tools = config.ToolsForPhase(1)
+}
 
 // The Agents in the cache: echo-a (the usual caller), echo-b and one in
 // another namespace.
@@ -159,6 +202,9 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	e.issuer = fakejwks.New(t)
 	e.resolver = e.liveResolver()
 	e.cache = &recordingCache{next: reconciler.NewStaticCache(cachedAgents...)}
+	if e.wantFwd {
+		e.buildForwarder()
+	}
 
 	e.swap = &swapHandler{}
 	e.server = e.newServer()
@@ -204,7 +250,7 @@ func (e *env) newServer() *mcp.Server {
 	if err != nil {
 		e.t.Fatalf("policy.New: %v", err)
 	}
-	s, err := mcp.New(mcp.Deps{Config: e.cfg, Resolver: e.resolver, Cache: e.cache, Policy: engine, Turns: e.turns})
+	s, err := mcp.New(mcp.Deps{Config: e.cfg, Resolver: e.resolver, Cache: e.cache, Policy: engine, Turns: e.turns, A2A: e.a2a})
 	if err != nil {
 		e.t.Fatalf("mcp.New: %v", err)
 	}

@@ -255,13 +255,13 @@ func TestToolListCore(t *testing.T) {
 }
 
 // contract: mcp/tool-list (disabled group). Without core in mcp.tools the
-// core tools are neither listed nor callable.
+// core tools are neither listed nor callable; only a2a_send is.
 func TestToolListCoreDisabled(t *testing.T) {
-	e := newEnv(t, withConfig(func(c *config.Config) { c.MCP.Tools = []string{config.GroupA2A} }))
+	e := newEnv(t, withConfig(func(c *config.Config) { c.MCP.Tools = []string{config.GroupA2A} }), withA2A(&fakeSender{}))
 	_, token := e.session("echo-a")
 	cs := e.mustConnect(token)
-	if tools := listTools(t, cs); len(tools) != 0 {
-		t.Fatalf("tools/list has %d tools, want none", len(tools))
+	if tools := listTools(t, cs); len(tools) != 1 || tools[0].Name != mcp.ToolA2ASend {
+		t.Fatalf("tools/list has %d tools, want only a2a_send", len(tools))
 	}
 	_, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: mcp.ToolWhoami})
 	if err == nil {
@@ -271,12 +271,16 @@ func TestToolListCoreDisabled(t *testing.T) {
 
 // contract: mcp/input-schema-golden. Every tool's inputSchema matches
 // testdata/<tool>.input_schema.json (the wire contract in mcp-layer.md), and
-// every tool has a description.
+// every tool has a description. Phase 1 (A2A) tools: core and a2a.
 func TestInputSchemaGolden(t *testing.T) {
-	e := newEnv(t)
+	e := newEnv(t, withConfig(phase1), withA2A(&fakeSender{}))
 	_, token := e.session("echo-a")
 	cs := e.mustConnect(token)
-	for _, tl := range listTools(t, cs) {
+	tools := listTools(t, cs)
+	if len(tools) != 3 {
+		t.Fatalf("tools/list has %d tools, want 3", len(tools))
+	}
+	for _, tl := range tools {
 		got, err := json.Marshal(tl.InputSchema)
 		if err != nil {
 			t.Fatal(err)

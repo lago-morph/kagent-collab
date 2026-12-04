@@ -71,6 +71,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | root | The first session of a chain. The loop guard counts per root |
 | hop | A message's position in a chain: the hop of the message that started the sending session's running turn, plus one. External-entry messages have hop 0 |
 | loop guard | Spend limits: `a2a.loopGuard.maxDepth` (8), `a2a.loopGuard.maxFanoutPerRoot` (64), off with `a2a.loopGuard.enabled: false`. Read once at proxy start, no hot reload |
+| refused edge | The live view's record of an `a2a_send` the loop guard stopped: an `edge` with status `refused` and `loopGuard: {limit, value, max, rootId}`. Never queued or sent. The visualizer shows it as the loop-guard warning-pill row ([architecture/ui.md](architecture/ui.md)) |
 | external entry | The proxy's A2A endpoint `POST /agents/{ns}/{name}`. agentgateway routes writer-Agent traffic to it by path (it can't route on the A2A body); the demo controls call the same code in-process. For external requests the proxy itself is the caller that receives the automatic reply |
 | channel instance | A runtime, in-proxy pub-sub group: one writer session plus one listener session per listener Agent. Not a Kubernetes object |
 | channel setup | What the proxy does for a sessionless request to a writer Agent: create the listener sessions, create the instance, send to a new writer session, return its session ID. All or nothing |

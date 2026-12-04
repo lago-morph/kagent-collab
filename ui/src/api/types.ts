@@ -35,15 +35,24 @@ export interface Endpoint {
   actor?: "visualizer";
 }
 
+/** A loop-guard refusal on a refused edge ("Loop guard: depth 9 > max 8, not sent"). */
+export interface LoopGuard {
+  limit: "max_depth" | "max_fanout_per_root";
+  value: number; // the hop, or the sessions created under the root, the send would reach
+  max: number; // a2a.loopGuard.maxDepth or a2a.loopGuard.maxFanoutPerRoot
+  rootId: SessionId;
+}
+
 export interface Edge {
   id: MessageId;
   kind: "send" | "reply" | "channel";
   from: Endpoint;
-  to: Endpoint;
+  to: Endpoint; // no session on a refused send that would have created one
   inReplyTo?: MessageId;
   taskId?: string;
   channel?: { name: AgentRef; instanceId: string };
-  status: "queued" | "delivered" | "failed";
+  status: "queued" | "delivered" | "failed" | "refused"; // refused: stopped by the loop guard, never queued
+  loopGuard?: LoopGuard; // refused only
   attempts: number;
   preview: string;
   at: Time;
@@ -331,7 +340,15 @@ export const isEdge = shape<Edge>({
   inReplyTo: opt(isStr),
   taskId: opt(isStr),
   channel: opt(shape({ name: isStr, instanceId: isStr })),
-  status: oneOf("queued", "delivered", "failed"),
+  status: oneOf("queued", "delivered", "failed", "refused"),
+  loopGuard: opt(
+    shape<LoopGuard>({
+      limit: oneOf("max_depth", "max_fanout_per_root"),
+      value: isNum,
+      max: isNum,
+      rootId: isStr,
+    }),
+  ),
   attempts: isNum,
   preview: isStr,
   at: isTime,

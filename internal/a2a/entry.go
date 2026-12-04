@@ -132,6 +132,9 @@ type Deps struct {
 	// collab.a2a.deliveries). Nil is the proxy's meter (telemetry.Meter);
 	// tests pass one with a manual reader.
 	Meter metric.Meter
+	// Policy decides a2a_send's verb send on the target Agent
+	// (Forwarder.Send). The external entry never asks it.
+	Policy Decider
 }
 
 // Entry serves the external entry on top of the forwarder, whose records
