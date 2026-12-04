@@ -57,3 +57,30 @@ func TestRecorder(t *testing.T) {
 		t.Fatal("Reset kept data")
 	}
 }
+
+// WaitNamed and WaitSpan return once spans that end on another goroutine,
+// after the caller has moved on, have ended.
+func TestRecorderWaits(t *testing.T) {
+	r := spanrecorder.New(t)
+	tracer := r.TracerProvider.Tracer("test")
+	_, early := tracer.Start(context.Background(), "mcp.tool/collab_list")
+	early.End()
+	start := make(chan struct{})
+	go func() {
+		<-start
+		for range 2 {
+			_, s := tracer.Start(context.Background(), "mcp.tool/collab_list")
+			s.End()
+		}
+		_, s := tracer.Start(context.Background(), "mcp.tool/collab_whoami")
+		s.End()
+	}()
+	if got := r.WaitNamed(t, "mcp.tool/collab_list", 1); len(got) != 1 {
+		t.Fatalf("WaitNamed(1) = %d spans before the others started", len(got))
+	}
+	close(start)
+	if got := r.WaitNamed(t, "mcp.tool/collab_list", 3); len(got) != 3 {
+		t.Fatalf("WaitNamed(3) = %d spans", len(got))
+	}
+	r.WaitSpan(t, "mcp.tool/collab_whoami")
+}

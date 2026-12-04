@@ -248,33 +248,38 @@ func TestSSESlowSubscriberDroppedWithoutBlockingOthers(t *testing.T) {
 	// and its channel overflows.
 	const events = 600
 	big := strings.Repeat("x", 32<<10)
-	received := make(chan int, 1)
+	// The fast reader acks each event, and the publisher waits for the ack
+	// before the next one, so the fast subscriber is never more than one
+	// event behind and is never dropped itself, however slow the machine.
+	acks := make(chan struct{})
 	go func() {
-		n := 0
-		for n < events {
+		defer close(acks)
+		for range events {
 			if _, err := fast.next(t); err != nil {
-				break
+				return // the fast stream ended: the publisher sees acks close
 			}
-			n++
+			acks <- struct{}{}
 		}
-		received <- n
 	}()
-	done := make(chan struct{})
+	done := make(chan int, 1)
 	go func() {
 		for i := range events {
 			v.Message(liveview.Message{ID: fmt.Sprint(i)})
 			v.Edge(liveview.Edge{ID: fmt.Sprint(i), Preview: big})
-			time.Sleep(time.Millisecond) // let the fast reader keep up
+			if _, ok := <-acks; !ok {
+				done <- i
+				return
+			}
 		}
-		close(done)
+		done <- events
 	}()
 	select {
-	case <-done:
+	case n := <-done:
+		if n != events {
+			t.Fatalf("fast subscriber got %d of %d events", n, events)
+		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("publishing blocked on the slow subscriber")
-	}
-	if n := <-received; n != events {
-		t.Fatalf("fast subscriber got %d of %d events", n, events)
 	}
 	// The slow stream ends before it has every event.
 	slow.mustNext(t) // retry
