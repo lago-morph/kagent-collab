@@ -225,20 +225,20 @@ func (e *Entry) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (e *Entry) handle(ctx context.Context, r *http.Request, namespace, name string) (json.RawMessage, any, *rpcError) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes+1))
 	if err != nil {
-		return nil, nil, &rpcError{Code: codeParseError, Message: "could not read the request body", collab: entryInvalidArgument}
+		return nil, nil, &rpcError{Code: codeParseError, Message: "could not read the request body", collab: collabInvalidArgument}
 	}
 	if len(body) > maxBodyBytes {
 		return nil, nil, invalidArgument(fmt.Sprintf("request body larger than %d bytes", maxBodyBytes))
 	}
 	var req rpcRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, nil, &rpcError{Code: codeParseError, Message: "request body is not JSON", collab: entryInvalidArgument}
+		return nil, nil, &rpcError{Code: codeParseError, Message: "request body is not JSON", collab: collabInvalidArgument}
 	}
 	if req.JSONRPC != "2.0" || req.Method == "" {
-		return req.ID, nil, &rpcError{Code: codeInvalidRequest, Message: "not a JSON-RPC 2.0 request", collab: entryInvalidArgument}
+		return req.ID, nil, &rpcError{Code: codeInvalidRequest, Message: "not a JSON-RPC 2.0 request", collab: collabInvalidArgument}
 	}
 	if req.Method != kagent.MethodSendMessage {
-		return req.ID, nil, &rpcError{Code: codeUnsupportedOperation, Message: "UnsupportedOperation: only SendMessage is served here; use the controller at /agents on kagent-controller:8083", collab: entryInvalidArgument}
+		return req.ID, nil, &rpcError{Code: codeUnsupportedOperation, Message: "UnsupportedOperation: only SendMessage is served here; use the controller at /agents on kagent-controller:8083", collab: collabInvalidArgument}
 	}
 	var params a2a.SendMessageRequest
 	if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -362,11 +362,11 @@ func (e *EntryError) Error() string { return e.Code + ": " + e.Message }
 
 // Proxy error codes of EntryError (mcp-layer.md "Error object").
 const (
-	entryInvalidArgument    = "invalid_argument"
-	entryNotFound           = "not_found"
-	entryFailedPrecondition = "failed_precondition"
-	entryUnavailable        = "unavailable"
-	entryInternal           = "internal"
+	collabInvalidArgument    = "invalid_argument"
+	collabNotFound           = "not_found"
+	collabFailedPrecondition = "failed_precondition"
+	collabUnavailable        = "unavailable"
+	collabInternal           = "internal"
 )
 
 // Submit runs one external message through the forwarder. The HTTP entry
@@ -387,18 +387,18 @@ const (
 func (e *Entry) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, error) {
 	switch {
 	case req.Namespace == "" || req.Agent == "":
-		return SubmitResult{}, &EntryError{Code: entryInvalidArgument, Message: "the target Agent needs a namespace and a name"}
+		return SubmitResult{}, &EntryError{Code: collabInvalidArgument, Message: "the target Agent needs a namespace and a name"}
 	case req.Body == "" && len(req.Parts) == 0:
-		return SubmitResult{}, &EntryError{Code: entryInvalidArgument, Message: "the message is empty"}
+		return SubmitResult{}, &EntryError{Code: collabInvalidArgument, Message: "the message is empty"}
 	case req.Body != "" && len(req.Parts) != 0:
-		return SubmitResult{}, &EntryError{Code: entryInvalidArgument, Message: "set Body or Parts, not both"}
+		return SubmitResult{}, &EntryError{Code: collabInvalidArgument, Message: "set Body or Parts, not both"}
 	}
 	agent := req.Namespace + "/" + req.Agent
 	if _, err := e.agents.GetAgentMeta(ctx, req.Namespace, req.Agent); err != nil {
 		if errors.Is(err, reconciler.ErrNotFound) {
-			return SubmitResult{}, &EntryError{Code: entryNotFound, Message: "agent " + agent + " not found"}
+			return SubmitResult{}, &EntryError{Code: collabNotFound, Message: "agent " + agent + " not found"}
 		}
-		return SubmitResult{}, &EntryError{Code: entryUnavailable, Message: "agent cache unavailable"}
+		return SubmitResult{}, &EntryError{Code: collabUnavailable, Message: "agent cache unavailable"}
 	}
 	messageID := uuid.New()
 	span := trace.SpanFromContext(ctx)
@@ -421,9 +421,9 @@ func (e *Entry) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, er
 		if err != nil {
 			var ie *identity.Error
 			if errors.As(err, &ie) && ie.Code == identity.CodeNotFound {
-				return SubmitResult{}, &EntryError{Code: entryNotFound, Message: "session " + res.SessionID + " not found for agent " + agent}
+				return SubmitResult{}, &EntryError{Code: collabNotFound, Message: "session " + res.SessionID + " not found for agent " + agent}
 			}
-			return SubmitResult{}, &EntryError{Code: entryUnavailable, Message: "session lookup unavailable"}
+			return SubmitResult{}, &EntryError{Code: collabUnavailable, Message: "session lookup unavailable"}
 		}
 		e.knowSession(ctx, info, traceID)
 	}
@@ -436,7 +436,7 @@ func (e *Entry) Submit(ctx context.Context, req SubmitRequest) (SubmitResult, er
 	}
 	pos, err := e.fwd.Enqueue(ctx, m)
 	if err != nil {
-		return SubmitResult{}, &EntryError{Code: entryInternal, Message: err.Error()}
+		return SubmitResult{}, &EntryError{Code: collabInternal, Message: err.Error()}
 	}
 	res.Position, res.Queued = pos, pos > 0
 	return res, nil
@@ -460,7 +460,7 @@ func (e *Entry) createSession(ctx context.Context, namespace, name, readable, me
 	if _, _, err := e.prov.Record(ctx, SessionRecord{
 		SessionID: id, Agent: agent, Name: readable, CreatedByProxy: true, Root: id, Depth: 0, Role: RoleExternal,
 	}, traceID); err != nil {
-		return "", &EntryError{Code: entryInternal, Message: "CreateSession returned no session ID"}
+		return "", &EntryError{Code: collabInternal, Message: "CreateSession returned no session ID"}
 	}
 	return id, nil
 }
@@ -502,24 +502,24 @@ func (e *rpcError) collabCode() string {
 	if e.collab != "" {
 		return e.collab
 	}
-	return entryInternal
+	return collabInternal
 }
 
 func invalidArgument(msg string) *rpcError {
-	return &rpcError{Code: codeInvalidParams, Message: msg, collab: entryInvalidArgument}
+	return &rpcError{Code: codeInvalidParams, Message: msg, collab: collabInvalidArgument}
 }
 
 // toRPC maps a Submit error to its JSON-RPC error.
 func toRPC(err error) *rpcError {
 	var se *EntryError
 	if !errors.As(err, &se) {
-		return &rpcError{Code: codeInternal, Message: err.Error(), collab: entryInternal}
+		return &rpcError{Code: codeInternal, Message: err.Error(), collab: collabInternal}
 	}
 	code := codeInternal
 	switch se.Code {
-	case entryInvalidArgument:
+	case collabInvalidArgument:
 		code = codeInvalidParams
-	case entryNotFound:
+	case collabNotFound:
 		code = codeNotFound
 	}
 	return &rpcError{Code: code, Message: se.Message, collab: se.Code}
@@ -530,17 +530,17 @@ func toRPC(err error) *rpcError {
 // a2a.createTimeout or anything else unavailable.
 func mapCreateError(cctx context.Context, err error) *EntryError {
 	if cctx.Err() != nil {
-		return &EntryError{Code: entryUnavailable, Message: "CreateSession did not answer within a2a.createTimeout"}
+		return &EntryError{Code: collabUnavailable, Message: "CreateSession did not answer within a2a.createTimeout"}
 	}
 	switch status.Code(err) {
 	case grpccodes.NotFound:
-		return &EntryError{Code: entryNotFound, Message: "agent not found by the controller"}
+		return &EntryError{Code: collabNotFound, Message: "agent not found by the controller"}
 	case grpccodes.FailedPrecondition:
-		return &EntryError{Code: entryFailedPrecondition, Message: "agent not ready"}
+		return &EntryError{Code: collabFailedPrecondition, Message: "agent not ready"}
 	case grpccodes.InvalidArgument:
-		return &EntryError{Code: entryInvalidArgument, Message: "CreateSession refused the request (InvalidArgument)"}
+		return &EntryError{Code: collabInvalidArgument, Message: "CreateSession refused the request (InvalidArgument)"}
 	default:
-		return &EntryError{Code: entryUnavailable, Message: "CreateSession unavailable (" + status.Code(err).String() + ")"}
+		return &EntryError{Code: collabUnavailable, Message: "CreateSession unavailable (" + status.Code(err).String() + ")"}
 	}
 }
 
