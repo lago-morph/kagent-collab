@@ -104,6 +104,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | `pr-context` objects | `repo-a-snapshot`, `repo-a-architecture`, `repo-b-snapshot`, `repo-b-architecture`, `coding-standards` (seeded) |
 | `incident-reports` objects | `<incident_id>-<specialty>`, for example `inc-0001-kubernetes`, uploaded by specialists. `write` for role `specialist`, `read` for role `responder` |
 | `echo-a`, `echo-b` | Test Agents used by spikes and contract-level e2e tests |
+| `echo-relay` | Phase-1 e2e test only (`P1/loop-guard`): an Agent that, given `{"relay": n}` with n > 0, calls `a2a_send` to itself with `{"relay": n-1}`, so a chain grows one hop per turn until the loop guard refuses it ([plans/phase-1.md](plans/phase-1.md)). Approved by the owner on 2026-12-04 (`kc-dtf.2`, question 3) |
 | `echo-one-audience`, RemoteMCPServer `collab-one-audience` | Phase-0 e2e test only: an Agent whose MCP server points at the proxy with `actorJwt.audiences: [kagent-collab]` alone, so `ResolveAgentIdentity` must refuse its token and the proxy must answer `unauthenticated` ([architecture/identity.md](architecture/identity.md#integration-tests)). Applied by the test and deleted after it |
 
 ## Tools
