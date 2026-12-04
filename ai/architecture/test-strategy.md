@@ -185,7 +185,7 @@ Each line is one e2e test (`e2e: P<n>/<case>`) unless it is marked `ui-e2e`. Pha
 - `P1/envelope`: every delivered message's text starts with the caller envelope `[collab] from agent=<ns>/<name> session=<uuid> kind=<send|reply|channel> message=<message_id>`, with `in_reply_to` and `task` on replies. This is checked on the forwarder's record of the message (`GET /ui/api/messages/{id}`), which is deterministic.
 - `P1/create-waits`: `a2a_send` without `session_id` returns only after `CreateSession`, always with a `session_id`.
 - `P1/queue-order`: three sends to one busy session give three deliveries in send order, with ≥ 1 busy retry, none dropped, and each next delivery made as soon as the watcher sees the previous turn end.
-- `P1/loop-guard`: a chain past the configured max depth is refused with the loop-guard error at exactly depth + 1. The off switch lets it through.
+- `P1/loop-guard`: a chain past the configured max depth is refused with the loop-guard error at exactly depth + 1. The off switch is covered by `contract: a2a/loop-guard` only (plans/phase-1.md, owner decision 2).
 - `P1/pr-first-and-cached`: `demo/pr A` twice gives one session for A, cached; then two reviews in the snapshot (the automatic replies to PR #101 and #102, each with the `in_reply_to` of its request).
 - `P1/pr-rapid-clicks`: three fast clicks on A give one session, the queue count reaches ≥ 1, and three reviews in PR order. The clicks go through the proxy's external entry, so the per-session queue applies.
 - `P1/pr-two-repos`: A and B get separate sessions.

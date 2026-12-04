@@ -134,6 +134,7 @@ type Entry struct {
 	agents   AgentLookup
 	sink     liveview.Sink
 	records  *Records
+	prov     *Provenance
 	base     context.Context
 }
 
@@ -154,9 +155,10 @@ func New(ctx context.Context, d Deps) (*Entry, error) {
 	case d.Config.Watch.PollInterval <= 0:
 		return nil, errors.New("a2a: a2a.watch.pollInterval must be positive")
 	}
+	records := NewRecords()
 	return &Entry{
 		cfg: d.Config, ctrl: d.Controller, sessions: d.Sessions, agents: d.Agents, sink: d.Sink,
-		records: NewRecords(), base: ctx,
+		records: records, prov: NewProvenance(records, d.Sink), base: ctx,
 	}, nil
 }
 
@@ -266,7 +268,7 @@ func (e *Entry) send(ctx context.Context, namespace, name string, in *a2a.Messag
 			}
 			return nil, unavailable("session lookup unavailable")
 		}
-		e.knowSession(info, traceID)
+		e.knowSession(ctx, info, traceID)
 	}
 	span.SetAttributes(attribute.String(AttrTargetSessionID, sessionID))
 
@@ -334,42 +336,23 @@ func (e *Entry) createSession(ctx context.Context, namespace, name, messageID, t
 		return "", mapCreateError(cctx, err)
 	}
 	id := sess.GetId()
-	now := time.Now()
-	rec, _ := e.records.putSessionIfAbsent(SessionRecord{
-		SessionID: id, Agent: agent, CreatedByProxy: true, Root: id, Depth: 0, Role: RoleExternal, CreatedAt: now,
-		View: liveview.Session{
-			ID: id, Agent: agent, Name: readable, CreatedBy: liveview.CreatedByVisualizer,
-			Depth: 0, RootID: id, State: liveview.StateStarting, CreatedAt: liveview.At(now), LastTraceID: traceID,
-		},
-	})
-	e.sink.Session(rec.View)
-	telemetry.Event(ctx, EventSessionCreated,
-		slog.String(AttrSessionID, id),
-		slog.String(AttrAgent, agent),
-		slog.String(AttrCreatedBy, liveview.CreatedByVisualizer),
-		slog.String(AttrParentSessionID, ""),
-		slog.Int(AttrDepth, 0),
-		slog.String(AttrSessionName, readable),
-	)
+	if _, _, err := e.prov.Record(ctx, SessionRecord{
+		SessionID: id, Agent: agent, Name: readable, CreatedByProxy: true, Root: id, Depth: 0, Role: RoleExternal,
+	}, traceID); err != nil {
+		return "", &rpcError{Code: codeInternal, Message: "CreateSession returned no session ID", collab: collabInternal}
+	}
 	return id, nil
 }
 
 // knowSession records a session the entry first sees as a target (created
 // by an earlier request before a proxy restart, or outside the proxy) and
 // reports it, so the live view has a node for the edge.
-func (e *Entry) knowSession(info identity.SessionInfo, traceID string) {
+func (e *Entry) knowSession(ctx context.Context, info identity.SessionInfo, traceID string) {
 	agent := info.Agent.Namespace + "/" + info.Agent.Name
-	now := time.Now()
-	rec, added := e.records.putSessionIfAbsent(SessionRecord{
-		SessionID: info.ID, Agent: agent, Root: info.ID, Role: RoleExternal, CreatedAt: now,
-		View: liveview.Session{
-			ID: info.ID, Agent: agent, Name: info.Name, CreatedBy: liveview.CreatedByVisualizer,
-			RootID: info.ID, State: liveview.StateIdle, CreatedAt: liveview.At(now), LastTraceID: traceID,
-		},
-	})
-	if added {
-		e.sink.Session(rec.View)
-	}
+	// The lookup found the session, so its ID and Agent are set.
+	_, _, _ = e.prov.Record(ctx, SessionRecord{
+		SessionID: info.ID, Agent: agent, Name: info.Name, Root: info.ID, Role: RoleExternal,
+	}, traceID)
 }
 
 // deliver makes the one SendMessage of a message under a2a.deliver, a child
@@ -430,7 +413,7 @@ func (e *Entry) deliver(ctx context.Context, enqSC trace.SpanContext, namespace,
 	e.records.updateMessage(messageID, func(m *MessageRecord) {
 		m.TaskID, m.TaskState = taskID, task.Status.State
 	})
-	e.records.startTurn(sessionID, deliverSC)
+	e.records.StartTurn(sessionID, Turn{MessageID: messageID, Root: sessionID, Hop: 0, Deliver: deliverSC})
 	if view, ok := e.records.updateView(sessionID, func(s *liveview.Session) {
 		s.State = liveview.StateWorking
 		s.LastTurnAt = liveview.At(now).Ptr()

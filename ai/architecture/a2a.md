@@ -129,22 +129,24 @@ The same JSON-RPC body the controller accepts at the same path. Only the A2A `Se
 
 ```go
 type Message struct {
-    ID          uuid.UUID     // A2A message ID, stable across retries
+    ID          uuid.UUID     // A2A message ID, stable across retries; the message_id for send and reply
     Kind        Kind          // send | reply | channel
     From        Endpoint      // sender Agent and session; External for the entry
     To          Endpoint      // target Agent and session
     Body        string        // send, channel: text after the envelope line
-    Parts       []a2a.Part    // kind=reply: the callee's parts, verbatim, after the envelope part
+    Parts       []*a2a.Part   // kind=reply: the callee's parts, verbatim, after the envelope part
     InReplyTo   uuid.UUID     // kind=reply: the message this answers (the publish ID for channel replies)
     TaskID      string        // kind=reply: the callee's task
-    ReplyTo     Endpoint      // where the reply goes: the sender, or the channel writer
-    Channel     *ChannelRef   // kind=channel: Channel ns/name and instance ID
+    ReplyTo     Endpoint      // where the reply goes: the sender, or the channel writer; none on a reply
+    Channel     *ChannelRef   // kind=channel: Channel ns/name, instance ID and the publish's message_id
     Hop         int           // see Loop guard
     Root        string        // root session ID
     TraceParent trace.SpanContext // the a2a.enqueue span context
 }
 func (f *Forwarder) Enqueue(ctx context.Context, m Message) (position int, err error)
 ```
+
+Built in phase 1 (A2A) in `internal/a2a`: `message.go` (`Message`, `Endpoint`, `External`, `ChannelRef`, `Message.Validate`, `Message.MessageID`, `NewReply`), `envelope.go` (`Envelope`, `EnvelopeMetadata`, `Outgoing`, the A2A message every attempt sends), `provenance.go` and `loopguard.go`. A channel delivery has its own `ID`, and its `message_id` (the envelope's `message=`, its reply's `in_reply_to`) is `Channel.PublishID` ([channels.md](channels.md)). `NewReply` builds the automatic reply to a `send` or `channel` message from the callee's `kagent.ResultParts`, keeping the parts as they are; for an external-entry send its `To` is `External`, and the reply is recorded instead of enqueued.
 
 The forwarder keeps every message it has handled (body included) in memory, newest 2,000. That record is the only source of message text for the visualizer ([ui.md](ui.md)).
 
@@ -163,7 +165,7 @@ The proxy prefixes every message it delivers with one line. On `send` and `chann
 - `channel=` appears only on `kind=channel`. The body is then the payload as compact JSON on one line.
 - `in_reply_to=` and `task=` appear only on `kind=reply`.
 - On a `reply`, the envelope line is a text part of its own, followed by the callee's parts, unchanged ([How replies work](#how-replies-work)).
-- The envelope is plain text in the A2A message's first text part. The same fields also go in the A2A message `metadata` under `collab.*`, for the optional kagent UI extension.
+- The envelope is plain text in the A2A message's first text part. The same fields also go in the A2A message `metadata`, with the line's values, for the optional kagent UI extension: `collab.agent` (agent=), `collab.session_id` (session=), `collab.message_kind` (kind=), `collab.message_id` (message=), `collab.channel` (channel=), `collab.in_reply_to` (in_reply_to=) and `collab.task_id` (task=).
 - The proxy never alters model-written content. A `send` or `channel` body, and every reply part, is forwarded exactly as written, even if it already starts with a `[collab]` line. The proxy only adds its own envelope part in front. Spoofed envelope lines are a known, accepted gap (not a secure demo).
 
 ## Message kinds
@@ -211,6 +213,7 @@ In memory, keyed by session ID. Created for sessions the proxy creates, and for 
 ```go
 type SessionRecord struct {
     SessionID, Agent      string // Agent as ns/name
+    Name                  string // readable name (see Session names)
     CreatedByProxy        bool
     Parent                string // caller session ID; "" for the external entry or unknown
     Root                  string // root session ID (itself for a root)
@@ -219,14 +222,14 @@ type SessionRecord struct {
     ChannelInstance       string // for writer and listener roles
     CreatedAt             time.Time
 }
-type RootRecord struct { Root string; SessionsCreated int }
+type RootRecord struct { Root string; SessionsCreated int } // the root itself is not counted
 ```
 
-The live view gets these records through `liveview.Sink` when they are written ([ui.md](ui.md)).
+`Provenance.Record` writes a record (once per session) and reports it to the live view through `liveview.Sink` ([ui.md](ui.md)); a proxy-created session is also logged as `collab.session.created`. The forwarder's `Records` also keep each session's running turn (`Turn`: the message that started it, its root and hop, and its `a2a.deliver` span context), which the loop guard and `mcp.TurnContexts` read.
 
 ## Loop guard
 
-It exists only to cap spend. All values come from config and hot-reload.
+It exists only to cap spend. All values come from config, read once when the proxy starts; a change is a ConfigMap edit plus a restart (plans/phase-1.md, owner decision 2). There is no hot reload.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -240,7 +243,7 @@ It exists only to cap spend. All values come from config and hot-reload.
   - External-entry messages have hop 0. Their target session is the root.
   - Replies are not checked, so a reply is always delivered. They carry the hop of the message they answer.
 - **Root** is inherited the same way.
-- **Fan-out** counts at `CreateSession` time. A failed create releases its count.
+- **Fan-out** counts at `CreateSession` time (`LoopGuard.ReserveFanout`, before the create; channel setup reserves all its sessions at once). A failed create releases its count. With `enabled: false` the count still runs, but nothing is refused.
 - **Refusal.** `quota_exceeded` with `details: {limit: "max_depth" | "max_fanout_per_root", value, root_id}`. The live view shows it. There are no hourly or global caps.
 
 ## Session names
@@ -327,7 +330,7 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 `a2a/loop-guard`
 - A chain A→B→C… stops at `maxDepth` + 1 with `quota_exceeded`, `details.limit = max_depth`.
 - Creates under one root stop at `maxFanoutPerRoot`. Sends to existing sessions don't count.
-- `enabled: false`: neither limit applies. A hot reload of `maxDepth` takes effect on the next send.
+- `enabled: false`: neither limit applies.
 - A reply at the depth limit is still delivered.
 
 `a2a/external`
