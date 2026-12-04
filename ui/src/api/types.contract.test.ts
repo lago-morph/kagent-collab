@@ -13,6 +13,7 @@ import {
   isErrorBody,
   isHealth,
   isMessageText,
+  isQueue,
   isSnapshot,
   type EventType,
 } from "./types";
@@ -32,6 +33,7 @@ describe("contract: ui/types", () => {
       "snapshot-empty.json",
       "health.json",
       "message.json",
+      "queue.json",
       "error.json",
     ]);
     expect(files.filter((f) => !known.has(f))).toEqual([]);
@@ -56,8 +58,9 @@ describe("contract: ui/types", () => {
     expect(Object.keys((h as { checks: object }).checks).sort()).toEqual([...HEALTH_CHECKS].sort());
   });
 
-  it("message.json and error.json", () => {
+  it("message.json, queue.json and error.json", () => {
     expect(isMessageText(read("message.json"))).toBe(true);
+    expect(isQueue(read("queue.json"))).toBe(true);
     expect(isErrorBody(read("error.json"))).toBe(true);
   });
 

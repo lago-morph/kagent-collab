@@ -168,6 +168,27 @@ type Turn struct {
 	TraceID   string `json:"traceId"`
 }
 
+// QueueItem is one message held in a session's inbound queue: waiting, or
+// the head being delivered or retried (Attempts > 0).
+type QueueItem struct {
+	MessageID  string   `json:"messageId"` // the A2A message ID, as Edge.ID
+	Kind       string   `json:"kind"`      // Kind*
+	From       Endpoint `json:"from"`
+	Preview    string   `json:"preview"` // Preview(text)
+	EnqueuedAt Time     `json:"enqueuedAt"`
+	Attempts   int      `json:"attempts"`
+	TraceID    string   `json:"traceId"`
+}
+
+// Queue is GET /ui/api/sessions/{id}/queue: the messages the forwarder holds
+// for one session, in delivery order. It reads the forwarder's queue
+// directly; it has no SSE event (Session.QueueDepth and Retrying carry the
+// changes).
+type Queue struct {
+	SessionID string      `json:"sessionId"`
+	Items     []QueueItem `json:"items"` // [] when empty
+}
+
 // Message is the full text of one forwarded message, for
 // GET /ui/api/messages/{id}. For a reply, Text is DisplayText of the parts the
 // task watcher read from GetTask; the stored message keeps its parts. Message

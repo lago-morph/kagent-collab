@@ -124,43 +124,48 @@ type Deps struct {
 	Sessions   SessionLookup
 	Agents     AgentLookup
 	Sink       liveview.Sink
+	// Clock drives the queue's retry timer and the watcher's poll. Nil is
+	// the wall clock; tests pass a fake.
+	Clock Clock
 }
 
-// Entry serves the external entry and runs the task watcher.
+// Entry serves the external entry on top of the forwarder, whose records
+// and task watcher it shares.
 type Entry struct {
 	cfg      config.A2A
 	ctrl     Controller
 	sessions SessionLookup
 	agents   AgentLookup
 	sink     liveview.Sink
+	fwd      *Forwarder
 	records  *Records
 	prov     *Provenance
-	base     context.Context
 }
 
-// New builds the entry. ctx bounds the task watches, which outlive the
-// requests that start them; it is the proxy's lifetime.
+// New builds the forwarder and its external entry. ctx bounds deliveries and
+// task watches, which outlive the requests that start them; it is the
+// proxy's lifetime.
 func New(ctx context.Context, d Deps) (*Entry, error) {
 	switch {
-	case d.Controller == nil:
-		return nil, errors.New("a2a: Controller is required")
 	case d.Sessions == nil:
 		return nil, errors.New("a2a: Sessions is required")
 	case d.Agents == nil:
 		return nil, errors.New("a2a: Agents is required")
-	case d.Sink == nil:
-		return nil, errors.New("a2a: Sink is required")
 	case d.Config.CreateTimeout <= 0:
 		return nil, errors.New("a2a: a2a.createTimeout must be positive")
-	case d.Config.Watch.PollInterval <= 0:
-		return nil, errors.New("a2a: a2a.watch.pollInterval must be positive")
 	}
-	records := NewRecords()
+	fwd, err := NewForwarder(ctx, d)
+	if err != nil {
+		return nil, err
+	}
 	return &Entry{
 		cfg: d.Config, ctrl: d.Controller, sessions: d.Sessions, agents: d.Agents, sink: d.Sink,
-		records: records, prov: NewProvenance(records, d.Sink), base: ctx,
+		fwd: fwd, records: fwd.records, prov: fwd.prov,
 	}, nil
 }
+
+// Forwarder is the forwarder behind the entry.
+func (e *Entry) Forwarder() *Forwarder { return e.fwd }
 
 // Records is the forwarder's in-memory state.
 func (e *Entry) Records() *Records { return e.records }
@@ -426,7 +431,7 @@ func (e *Entry) deliver(ctx context.Context, enqSC trace.SpanContext, namespace,
 		State: string(task.Status.State), Start: liveview.At(now), TraceID: traceID,
 	}
 	e.sink.Turn(turn)
-	go e.watch(deliverSC, namespace, name, turn)
+	go e.fwd.watch(watchedTurn{agent: agent, deliver: deliverSC, turn: turn})
 	return task, nil
 }
 

@@ -156,8 +156,9 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `a2a.task.id`, `a2a.task.state` | span attributes on `a2a.watch` (the same names as kagent's runtime `a2a.request` span) |
 | `collab.created_by`, `collab.parent_session_id`, `collab.session_name` (the readable name) | log attributes of `collab.session.created` |
 | `collab.message_id`, `collab.queued`, `collab.queue_position` | metadata on the external entry's response Message |
+| `collab.target_session_id`, `collab.target_agent`, `collab.queue_depth`, `collab.retrying` | log attributes of `collab.queue.changed` (`collab.queue.deep` has the first three) |
 | `collab.agent`, `collab.session_id`, `collab.message_kind`, `collab.message_id`, `collab.channel`, `collab.in_reply_to`, `collab.task_id` | metadata on every message the proxy delivers: the caller envelope's fields, with the line's values |
-| `collab.policy.decision`, `collab.policy.invalid`, `collab.kv.change`, `collab.object.fetch`, `collab.object.upload`, `collab.message.failed`, `collab.queue.changed`, `collab.turn.ended`, `collab.session.created`, `collab.demo.cache.changed` | log events (no message text) |
+| `collab.policy.decision`, `collab.policy.invalid`, `collab.kv.change`, `collab.object.fetch`, `collab.object.upload`, `collab.message.failed`, `collab.queue.changed`, `collab.queue.deep` (WARN: a queue past `a2a.queue.warnDepth`; also the live-view warning code), `collab.turn.ended`, `collab.session.created`, `collab.demo.cache.changed` | log events (no message text) |
 | `channel.instance_created`, `channel.setup_failed`, `channel.publish` | channel log events |
 | `collab.link=session_previous` | span link attribute |
 | `a2a.request`, `invoke_agent <agent_underscored>`, `generate_content <model>`, `anthropic.messages.create`, `execute_tool <tool>` | kagent-harness runtime spans (service = Agent name). `a2a.request` carries `gen_ai.agent.id`, `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment`; the ADK writes the agent name with hyphens as underscores (`invoke_agent pr_reviewer`). Not ours: listed because tests and the trace tree name them |

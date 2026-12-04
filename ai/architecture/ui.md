@@ -99,7 +99,7 @@ interface Session {
   parentSessionId?: SessionId; depth: number; rootId?: string;
   channelInstanceId?: string;                            // listener or writer of a channel instance
   state: 'starting' | 'working' | 'idle' | 'failed';     // ui-spec states; see "State rules" below
-  queueDepth: number; retrying: boolean;
+  queueDepth: number; retrying: boolean;   // messages held for it, the head being delivered or retried included; retrying: the head was refused busy and is not yet accepted
   createdAt: Time; lastTurnAt?: Time; lastTraceId: TraceId;
 }
 
@@ -165,7 +165,7 @@ interface Snapshot {
 }
 ```
 
-`GET /ui/api/sessions/{id}/queue` returns the held messages for the inspector: `{sessionId, items: [{messageId, kind, from, preview, enqueuedAt, attempts, traceId}]}`. It reads the forwarder's queue directly ([a2a.md](a2a.md)).
+`GET /ui/api/sessions/{id}/queue` returns the held messages for the inspector: `{sessionId, items: [{messageId, kind, from, preview, enqueuedAt, attempts, traceId}]}` (`liveview.Queue`; `from` is an `Endpoint`). Items are head first; the head being retried after a busy refusal has `attempts` > 0. A session the proxy knows with nothing held gives `items: []`; an unknown session is `not_found`. It reads the forwarder's queue directly ([a2a.md](a2a.md)).
 
 `GET /ui/api/messages/{id}` returns `{id, text, traceId}`: the full message text from the forwarder's own in-memory record, kept for the newest 2,000 messages. For a reply, `text` is the text parts the task watcher read from `GetTask`, joined in order for display only; the stored message keeps its parts unchanged ([a2a.md](a2a.md#reply-parts-and-display)). It returns `not_found` after that. Message text never comes from traces or logs.
 
@@ -193,7 +193,7 @@ Every event comes from the proxy's own components, in-process:
 | `denial` | `Denial` | policy decision with `allowed=false` |
 | `caches` | `DemoCaches` | demo cache change |
 | `policy` | `Snapshot['policy']` | proxy config (changes only on restart, sent for completeness) |
-| `warning` | `{code, message, at}` | invalid access annotation |
+| `warning` | `{code, message, at}` | invalid access annotation (`collab.policy.invalid`); a session queue past `a2a.queue.warnDepth` (`collab.queue.deep`) |
 | `trace` | one `recentTraces` entry | a proxy root span starting |
 | `resync` | `{reason}` | server |
 

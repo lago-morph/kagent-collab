@@ -146,6 +146,8 @@ type Message struct {
 func (f *Forwarder) Enqueue(ctx context.Context, m Message) (position int, err error)
 ```
 
+`Enqueue` checks `Message.Validate`, starts `a2a.enqueue` and stores its span context in `TraceParent`, records the message and its `queued` edge, and returns the position (see [Per-session inbound queue](#per-session-inbound-queue)). The caller records the target session's provenance first. Every attempt sends `Outgoing(m)`; the queue is in `queue.go` and `deliver.go`, the forwarder in `forwarder.go`.
+
 Built in phase 1 (A2A) in `internal/a2a`: `message.go` (`Message`, `Endpoint`, `External`, `ChannelRef`, `Message.Validate`, `Message.MessageID`, `NewReply`), `envelope.go` (`Envelope`, `EnvelopeMetadata`, `Outgoing`, the A2A message every attempt sends), `provenance.go` and `loopguard.go`. A channel delivery has its own `ID`, and its `message_id` (the envelope's `message=`, its reply's `in_reply_to`) is `Channel.PublishID` ([channels.md](channels.md)). `NewReply` builds the automatic reply to a `send` or `channel` message from the callee's `kagent.ResultParts`, keeping the parts as they are; for an external-entry send its `To` is `External`, and the reply is recorded instead of enqueued.
 
 The forwarder keeps every message it has handled (body included) in memory, newest 2,000. That record is the only source of message text for the visualizer ([ui.md](ui.md)).
@@ -181,8 +183,11 @@ The proxy prefixes every message it delivers with one line. On `send` and `chann
 One FIFO per target session ID, created on first use. Items from all senders share it (sends, replies, channel deliveries), and the session never sees it.
 
 - **Ordering.** Strict FIFO per target session. Only one item is in flight per session. There is no ordering across sessions.
-- **No cap.** Items are never dropped for depth or age. Above `a2a.queue.warnDepth` (20) the forwarder logs a warning and the live view flags the session.
-- **Visible state.** Each change is reported to the live view and logged as `collab.queue.changed` ([observability.md](observability.md)).
+- **No cap.** Items are never dropped for depth or age. Above `a2a.queue.warnDepth` (20) the forwarder logs a warning (`collab.queue.deep`, at WARN) and the live view gets a `warning` with the same code naming the session. It warns once each time the queue grows past the limit.
+- **Visible state.** Each change of a session's count or retrying flag is reported to the live view (`Session.queueDepth`, `Session.retrying`) and logged as `collab.queue.changed` ([observability.md](observability.md)). The count is every held message, the head being delivered or retried included. Every message also gets an `edge`, upserted from `queued` (with `attempts` rising on each busy refusal) to `delivered` or `failed`.
+- **Position.** `Enqueue` returns 0 when the message goes out at once (nothing held and no turn running), else its 1-based place among the messages waiting behind the delivery or turn in progress. That is `queue_position`, and `queued` is position > 0.
+- **Turn end.** The task watcher calls `Forwarder.TurnEnded(session, deliverSpanContext)` when the task an accepted delivery started has ended. It clears the running turn and, in `WAIT_TURN`, sends the next item at once. A stale turn (another delivery's span context) changes nothing.
+- **Timers.** The retry timer and the watcher's poll run on the forwarder's `Clock` (a fake in tests); the per-attempt `a2a.sendTimeout` is a context deadline in real time.
 
 ### Queue state machine (per target session)
 
@@ -193,7 +198,7 @@ States: `IDLE`, `DELIVERING`, `WAIT_RETRY`, `WAIT_TURN`.
 | IDLE | item enqueued | DELIVERING | start `a2a.deliver`, attempt 1 |
 | DELIVERING | accepted (Task returned) | WAIT_TURN | Pop the head. Start the task watch. Record the running turn (message, root, hop, deliver span). |
 | DELIVERING | busy: JSON-RPC error `-32004` "resource conflict" or "input was not accepted; …" (the busy signal, the only retry signal) | WAIT_RETRY | Span event `a2a.attempt busy`. Timer `a2a.queue.retryInterval` (3 s), measured from the end of the attempt. |
-| DELIVERING | any other error (including `-32004` with any other message, and `-32009`, a missing `A2A-Version` header) or attempt timeout (`a2a.sendTimeout`, 15 s) | IDLE or DELIVERING | The item is a **failed message**: log `collab.message.failed` with the error, report a failed edge, no reply. Continue with the next item. The demo is broken at this point. |
+| DELIVERING | any other error (including `-32004` with any other message, and `-32009`, a missing `A2A-Version` header) or attempt timeout (`a2a.sendTimeout`, 15 s) | IDLE or DELIVERING | The item is a **failed message**: log `collab.message.failed` with the error (`error.code` `failed_precondition` for a JSON-RPC refusal, `unavailable` for a timeout or an HTTP or transport failure), end `a2a.deliver` with the error, report a failed edge, no reply. Continue with the next item. The demo is broken at this point. |
 | WAIT_RETRY | timer fires | DELIVERING | next attempt on the same head, same message ID |
 | WAIT_TURN | task ended, queue non-empty | DELIVERING | attempt the next item at once |
 | WAIT_TURN | task ended, queue empty | IDLE | clear the running turn |
