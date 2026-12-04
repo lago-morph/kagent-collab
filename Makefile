@@ -99,8 +99,8 @@ demo-forward: ## install and (re)start the port-forward units (localhost 8082, 8
 demo-status: ## pods that are not Ready, proxy /readyz, port-forward units and the URLs
 	hack/demo-status.sh
 
-demo-reset: ## clear demo state, keep the cluster (phase 0: nothing to clear yet)
-	@echo "demo-reset: phase $(PHASE) has no demo state to clear yet (KV stores arrive in phase 2, the visualizer caches in phase 1)"
+demo-reset: ## clear demo state, keep the cluster (phase 1: forget the repo -> session cache; phase 0: nothing)
+	hack/demo-reset.sh
 
 demo-seed: ## seed the demo objects and KV entries (phase 0: nothing to seed)
 	@echo "demo-seed: phase $(PHASE) has nothing to seed (KV seeds arrive in phase 2, objects in phase 5)"

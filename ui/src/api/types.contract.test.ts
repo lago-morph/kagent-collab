@@ -10,7 +10,9 @@ import {
   EVENT_GUARDS,
   EVENT_TYPES,
   HEALTH_CHECKS,
+  isDemoPrResponse,
   isErrorBody,
+  isForgetSessionsResponse,
   isHealth,
   isMessageText,
   isQueue,
@@ -35,6 +37,8 @@ describe("contract: ui/types", () => {
       "message.json",
       "queue.json",
       "error.json",
+      "demo-pr.json",
+      "demo-forget-sessions.json",
     ]);
     expect(files.filter((f) => !known.has(f))).toEqual([]);
   });
@@ -62,6 +66,14 @@ describe("contract: ui/types", () => {
     expect(isMessageText(read("message.json"))).toBe(true);
     expect(isQueue(read("queue.json"))).toBe(true);
     expect(isErrorBody(read("error.json"))).toBe(true);
+  });
+
+  it("demo-pr.json and demo-forget-sessions.json, the demo controls' answers", () => {
+    expect(isDemoPrResponse(read("demo-pr.json"))).toBe(true);
+    expect(isForgetSessionsResponse(read("demo-forget-sessions.json"))).toBe(true);
+    const pr = read("demo-pr.json") as Record<string, unknown>;
+    expect(isDemoPrResponse({ ...pr, repo: "C" })).toBe(false);
+    expect(isDemoPrResponse({ ...pr, queuePosition: "1" })).toBe(false);
   });
 
   it("the guards reject drift", () => {

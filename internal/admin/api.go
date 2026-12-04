@@ -12,6 +12,8 @@
 //	GET /ui/api/health           Health
 //	GET /ui/api/messages/{id}    liveview.Message, or not_found
 //	GET /ui/api/sessions/{id}/queue  liveview.Queue, or not_found (phase 1, A2A)
+//	POST /ui/api/demo/pr             DemoPRResponse, 202 (phase 1, A2A; demo.go)
+//	POST /ui/api/demo/forget-sessions  ForgetSessionsResponse (phase 1, A2A)
 //	any other /ui/api/*          JSON not_found, never HTML
 //
 // Every /ui/api/* error has one body shape, {"error":{"code","message"}},
@@ -109,6 +111,12 @@ type Options struct {
 	// Queues reads the forwarder's per-session queues for
 	// GET /ui/api/sessions/{id}/queue. Nil leaves the route out (not_found).
 	Queues Queues
+	// Entry is the external entry's in-process call, for the demo controls
+	// (POST /ui/api/demo/*). Nil leaves those routes out (not_found).
+	Entry DemoEntry
+	// Replies is where the demo controls hear automatic replies to their
+	// messages, to turn pr-reviewer's into reviews. Nil: no reviews.
+	Replies ExternalReplies
 }
 
 // Queues is the part of the A2A forwarder the queue endpoint reads
@@ -156,6 +164,9 @@ func Register(mux *http.ServeMux, o Options) {
 			WriteJSON(w, q)
 		})
 	}
+	if o.Entry != nil {
+		newDemo(o.Entry, o.Replies, o.View).register(api)
+	}
 	api.HandleFunc("/ui/api/", func(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, CodeNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path)
 	})
@@ -180,7 +191,8 @@ func policyOf(c config.Config) liveview.Policy {
 
 // snapshot is the view's live state plus the parts admin owns: phase, the
 // catalog from the reconciler's cache, scenarios, rules and build. Phase 0
-// (foundations) has Agents only; the rest are empty lists until their phase.
+// (foundations) has Agents only; scenario A (scenarios.pr) shows from phase
+// 1 (A2A); the rest are empty lists until their phase.
 func snapshot(ctx context.Context, o Options) (liveview.Snapshot, error) {
 	snap := o.View.Snapshot()
 	snap.Phase = o.Config.Phase
@@ -197,6 +209,9 @@ func snapshot(ctx context.Context, o Options) (liveview.Snapshot, error) {
 		return snap, err
 	}
 	snap.Catalog.Agents, snap.Catalog.KVStores, snap.Catalog.ObjectStores = agents, kvs, stores
+	if o.Config.Phase >= 1 {
+		snap.Scenarios.PR = liveview.PRScenario{Agent: DemoNamespace + "/" + PRReviewer, Repos: prRepoNames()}
+	}
 	snap.Build = liveview.Build{Proxy: telemetry.Version, Kagent: KagentVersion}
 	return snap, nil
 }

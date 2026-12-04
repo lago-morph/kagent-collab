@@ -20,7 +20,7 @@ import (
 // contract: ui/types (Go half). The Go structs in internal/liveview and
 // internal/admin are the source of ui/src/api/types.ts. This test writes
 // sample JSON for the snapshot, every SSE event type, health, a session's
-// queue, a message and an error body into test/fixtures/ui-types/, and fails
+// queue, the demo controls' answers, a message and an error body into test/fixtures/ui-types/, and fails
 // if the committed files differ (drift). T11's Vitest half parses the same files with the TS
 // types and runtime guards. Regenerate after a deliberate change with
 //
@@ -65,7 +65,7 @@ func sample() (liveview.Session, liveview.Edge, liveview.Turn, liveview.KvStoreV
 			{SessionID: sessB, Agent: "kagent/kubernetes-specialist", Store: "kagent/incident-reports", Object: "inc-0001-kubernetes", Direction: "upload", State: "uploaded",
 				SHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", Bytes: &bytesN, IssuedAt: t1, TraceID: traceID},
 		},
-		liveview.Review{ID: "msg-0001", Repo: "A", PR: 7, SessionID: sessA, Text: "Looks good.\n\n- nit: wrap errors", At: t1, TraceID: traceID},
+		liveview.Review{ID: "msg-0001", Repo: "A", PR: 101, SessionID: sessA, Text: "Reviewed PR #101 in repo A.", At: t1, TraceID: traceID},
 		liveview.Denial{ID: "deny-0001", Subject: liveview.DenialSubject{Agent: "kagent/security-specialist", SessionID: sessB}, Verb: "write",
 			Primitive: "kv", Object: "kagent/incident-registry", Rule: "kagent/incident-registry spec.access", Reason: "no rule grants write", At: t1, TraceID: traceID},
 		liveview.DemoCaches{Repos: map[string]*string{"A": &sessA, "B": nil}, Responders: map[string]*string{"kagent/platform-incident-responder": &sessB, "kagent/edge-incident-responder": nil}},
@@ -148,6 +148,11 @@ func TestUITypes(t *testing.T) {
 		{MessageID: "msg-0003", Kind: liveview.KindReply, From: liveview.Endpoint{Session: sessB, Agent: "kagent/echo-b"},
 			Preview: "done", EnqueuedAt: t1, Attempts: 0, TraceID: traceID},
 	}}
+	// The demo controls' answers (phase 1, A2A).
+	files["demo-pr.json"] = admin.DemoPRResponse{ActionID: "7c9e6679-7425-40de-944b-e07fc1f90ae7", TraceID: traceID, MessageID: "msg-0002",
+		Repo: "A", PR: 102, SessionID: sessA, Created: false, Queued: true, Position: 1}
+	files["demo-forget-sessions.json"] = admin.ForgetSessionsResponse{Caches: liveview.DemoCaches{
+		Repos: map[string]*string{"A": nil, "B": nil}, Responders: map[string]*string{}}}
 	files["message.json"] = liveview.Message{ID: "msg-0001", Text: "Looks good.\n\n- nit: wrap errors", TraceID: traceID}
 	rec := httptest.NewRecorder()
 	admin.WriteError(rec, admin.CodeNotFound, "message not found (the proxy keeps the newest 2,000)")
