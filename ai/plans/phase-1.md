@@ -1,6 +1,6 @@
 # Phase 1 (A2A): implementation plan
 
-Bead: `kc-dtf.1` under epic `kc-dtf`. Status: **draft, waiting for the owner** (human gate `kc-dtf.2`). Section 9 has the open questions; each has a recommendation, and the rest of the plan already assumes the recommended answer.
+Bead: `kc-dtf.1` under epic `kc-dtf`. Status: **questions answered**. The owner answered all eight questions of section 9 "yes" on 2026-12-04 (human gate `kc-dtf.2`, answers in its notes); the rest of the plan already follows them. The build waits for the owner's explicit go-ahead.
 
 Sources, in order of authority: [owner-decisions.md](../owner-decisions.md), [glossary.md](../glossary.md), [spec.md](../spec.md) §5, [ui-spec.md](../ui-spec.md), [deployment-spec.md](../deployment-spec.md), [architecture/a2a.md](../architecture/a2a.md) (the main contract), [architecture/mcp-layer.md](../architecture/mcp-layer.md), [architecture/ui.md](../architecture/ui.md), [architecture/observability.md](../architecture/observability.md), [architecture/agents-and-harness.md](../architecture/agents-and-harness.md), [architecture/test-strategy.md](../architecture/test-strategy.md), and the phase 0 (foundations) plan and code. Names follow the glossary. This plan adds one name to it, the test Agent `echo-relay` (question 3).
 
@@ -235,9 +235,9 @@ The test gate `kc-dtf.3` runs `make test test-contract ui-test acceptance PHASE=
 - **Image preload** may not cover every slow image (kagent's own images come from `kagent install`). T8 records the rebuild time; if kagent images are the slow part, that goes to the owner.
 - **Proxy restart loses everything** (queues, watches, caches). By design; `make demo-reset` and the e2e isolation step handle it.
 
-## 9. Questions for the owner (gate `kc-dtf.2`)
+## 9. Owner decisions (2026-12-04, `kc-dtf.2`)
 
-Each has a recommendation; the plan above assumes it.
+The owner accepted every recommendation ("All yes"). Numbers match the draft's questions.
 
 1. **Busy detection (`kc-dtf.7`).** Treat `-32004` as busy only when the message is "resource conflict"; the other `-32004` cases (session mid-lifecycle, input not accepted, Agent with no successful revision) become failed messages: logged, failed edge, no retry. *Recommended: yes.*
 2. **Loop-guard config.** Read at proxy start (no hot reload; change = ConfigMap edit plus restart), and run the lowered e2e values (depth 4, fan-out 8 per root) as the cluster's only config, since the demo and the tests share the cluster. The off switch is tested in contract tests only. *Recommended: yes.*
