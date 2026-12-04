@@ -38,8 +38,9 @@ const maxResponseBytes = 32 << 20
 // configuration.returnImmediately, and returns the task the controller
 // created (normally in TASK_STATE_SUBMITTED). msg.ContextID set continues that
 // session (the session ID is the contextId); empty starts a new one. A busy
-// session is an *RPCError that matches ErrBusy; other JSON-RPC errors keep
-// their code. The caller bounds the call with ctx (a2a.sendTimeout).
+// session (-32004 "resource conflict") is an *RPCError that matches ErrBusy;
+// other JSON-RPC errors, other -32004 messages included, keep their code and
+// do not match it. The caller bounds the call with ctx (a2a.sendTimeout).
 func (c *Client) SendMessage(ctx context.Context, namespace, agent string, msg *a2a.Message) (*a2a.Task, error) {
 	if msg == nil {
 		return nil, errors.New("kagent: SendMessage needs a message")

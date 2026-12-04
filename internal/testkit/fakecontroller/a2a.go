@@ -36,6 +36,29 @@ func Busy() SendStep { return SendStep{Err: BusyError()} }
 // BusyError is the error value of Busy, fresh on each call.
 func BusyError() error { return a2a.NewError(a2a.ErrUnsupportedOperation, "resource conflict") }
 
+// The other -32004 answers of the kagent v1.0.1 controller to a send
+// (go/core/internal/service/session/interactions.go). They share the busy
+// code but are not the busy signal: none clears by itself. Each is fresh on
+// each call; use them as SendStep{Err: ...}.
+
+// LifecycleError is the answer for a session that is not ready or is in a
+// lifecycle operation (pause, suspend, resume).
+func LifecycleError() error {
+	return a2a.NewError(a2a.ErrUnsupportedOperation, "Session cannot accept work during a lifecycle operation")
+}
+
+// NotAcceptedError is the answer when no dispatch happened or an unused one
+// was revoked, reason KAGENT_SEND_NOT_ACCEPTED.
+func NotAcceptedError() error {
+	return a2a.NewError(a2a.ErrUnsupportedOperation, "input was not accepted; retry after the session becomes available").
+		WithErrorInfoMeta(map[string]string{"reason": "KAGENT_SEND_NOT_ACCEPTED", "retryAfterMs": "100"})
+}
+
+// NoRevisionError is the answer for an Agent with no successful revision.
+func NoRevisionError() error {
+	return a2a.NewError(a2a.ErrUnsupportedOperation, "Agent has no successful revision")
+}
+
 // Accept accepts the send and runs script for the task it creates.
 func Accept(script TaskScript) SendStep { return SendStep{Task: &script} }
 
