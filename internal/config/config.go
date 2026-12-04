@@ -1,7 +1,7 @@
 // Package config loads the proxy's config file, /etc/collab/config.yaml
 // (ConfigMap kagent-collab). The keys and defaults are the glossary's
-// "Config keys"; this file has the ones phase 0 (foundations) uses, and later
-// phases add theirs. A key the proxy doesn't know is an error, so a typo
+// "Config keys"; this file has the ones phases 0 (foundations) and 1 (A2A)
+// use, and later phases add theirs. The file is read once at start. A key the proxy doesn't know is an error, so a typo
 // fails at startup instead of silently taking a default.
 package config
 
@@ -98,15 +98,40 @@ type Modes struct {
 	Object  string `yaml:"object"`
 }
 
-// A2A is the a2a.* keys phase 0 uses.
+// A2A is a2a.* (a2a.md "Config keys"). The proxy reads it once at start:
+// there is no hot reload, and a change is a ConfigMap edit plus a restart
+// (plans/phase-1.md, owner decision 2).
 type A2A struct {
-	Watch         Watch         `yaml:"watch"`
+	Queue         Queue         `yaml:"queue"`
+	SendTimeout   time.Duration `yaml:"sendTimeout"`
 	CreateTimeout time.Duration `yaml:"createTimeout"`
+	Watch         Watch         `yaml:"watch"`
+	LoopGuard     LoopGuard     `yaml:"loopGuard"`
+}
+
+// Queue is a2a.queue.*: the per-session inbound queue.
+type Queue struct {
+	// RetryInterval is the wait after a busy rejection, measured from the end
+	// of the attempt.
+	RetryInterval time.Duration `yaml:"retryInterval"`
+	// WarnDepth is the queue depth above which the forwarder logs a warning
+	// and the live view flags the session. Nothing is ever dropped.
+	WarnDepth int `yaml:"warnDepth"`
 }
 
 // Watch is a2a.watch.*.
 type Watch struct {
 	PollInterval time.Duration `yaml:"pollInterval"`
+}
+
+// LoopGuard is a2a.loopGuard.*: the spend limits (a2a.md "Loop guard").
+type LoopGuard struct {
+	// Enabled is the single off switch.
+	Enabled bool `yaml:"enabled"`
+	// MaxDepth is the highest hop a send or channel message may have.
+	MaxDepth int `yaml:"maxDepth"`
+	// MaxFanoutPerRoot is the most sessions the proxy creates under one root.
+	MaxFanoutPerRoot int `yaml:"maxFanoutPerRoot"`
 }
 
 // Defaults returns the glossary defaults. MCP.Tools is left nil: Parse fills
@@ -131,8 +156,11 @@ func Defaults() Config {
 		},
 		Policy: Policy{Mode: Modes{A2A: ModeOpen, Channel: ModeOpen, KV: ModeOpen, Object: ModeOpen}},
 		A2A: A2A{
-			Watch:         Watch{PollInterval: 2 * time.Second},
+			Queue:         Queue{RetryInterval: 3 * time.Second, WarnDepth: 20},
+			SendTimeout:   15 * time.Second,
 			CreateTimeout: 20 * time.Second,
+			Watch:         Watch{PollInterval: 2 * time.Second},
+			LoopGuard:     LoopGuard{Enabled: true, MaxDepth: 8, MaxFanoutPerRoot: 64},
 		},
 	}
 }
@@ -219,14 +247,24 @@ func (c Config) Validate() error {
 		"mcp.callTimeout":            c.MCP.CallTimeout,
 		"a2a.watch.pollInterval":     c.A2A.Watch.PollInterval,
 		"a2a.createTimeout":          c.A2A.CreateTimeout,
+		"a2a.sendTimeout":            c.A2A.SendTimeout,
+		"a2a.queue.retryInterval":    c.A2A.Queue.RetryInterval,
 	}
 	for _, key := range sortedKeys(positive) {
 		if positive[key] <= 0 {
 			errs = append(errs, fmt.Errorf("%s: %s is not positive", key, positive[key]))
 		}
 	}
-	if c.MCP.MaxRequestBytes <= 0 {
-		errs = append(errs, fmt.Errorf("mcp.maxRequestBytes: %d is not positive", c.MCP.MaxRequestBytes))
+	positiveInts := map[string]int64{
+		"mcp.maxRequestBytes":            c.MCP.MaxRequestBytes,
+		"a2a.queue.warnDepth":            int64(c.A2A.Queue.WarnDepth),
+		"a2a.loopGuard.maxDepth":         int64(c.A2A.LoopGuard.MaxDepth),
+		"a2a.loopGuard.maxFanoutPerRoot": int64(c.A2A.LoopGuard.MaxFanoutPerRoot),
+	}
+	for _, key := range sortedKeys(positiveInts) {
+		if positiveInts[key] <= 0 {
+			errs = append(errs, fmt.Errorf("%s: %d is not positive", key, positiveInts[key]))
+		}
 	}
 	groups := []string{GroupCore, GroupA2A, GroupKV, GroupChannel, GroupObject}
 	for _, g := range c.MCP.Tools {

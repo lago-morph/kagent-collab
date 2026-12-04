@@ -59,7 +59,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | Term | Meaning |
 | --- | --- |
 | collab proxy | The one new process (Deployment and Service `kagent-collab`, namespace `kagent`). It serves the MCP tools, forwards A2A, sends automatic replies, hosts channel instances and stores, and is the visualizer backend |
-| caller envelope | First line of every message the proxy delivers: `[collab] from agent=<ns>/<name> session=<uuid> kind=<send\|reply\|channel> message=<message_id>`, plus ` channel=<ns>/<name>` on channel deliveries and ` in_reply_to=<message_id> task=<task_id>` on replies. External senders appear as `agent=external session=-` |
+| caller envelope | First line of every message the proxy delivers: `[collab] from agent=<ns>/<name> session=<uuid> kind=<send\|reply\|channel> message=<message_id>`, plus ` channel=<ns>/<name>` on channel deliveries and ` in_reply_to=<message_id> task=<task_id>` on replies. External senders appear as `agent=external session=-`. The same fields go in the A2A message metadata with the line's values: `collab.agent`, `collab.session_id`, `collab.message_kind`, `collab.message_id`, `collab.channel`, `collab.in_reply_to`, `collab.task_id` |
 | message kind | `send` (an `a2a_send`, or a request through the external entry), `reply` (an automatic reply) or `channel` (a channel delivery) |
 | `message_id` | The ID the proxy gives every message. `a2a_send` and `channel_publish` return it; a reply names it in `in_reply_to`, so a caller that sent to several agents can match each reply |
 | automatic reply | When the callee's task for a `send` or `channel` message ends, the proxy delivers the callee's final output to the caller as a `kind=reply` message, through the caller's queue. The reply carries all of the task's artifact parts verbatim and unsanitized, including tool-call and tool-result data parts (same parts, same order, same content, never joined, trimmed or filtered), or the `status.message` parts, also verbatim, if the artifacts have none; the only addition is the proxy's caller envelope part in front ([architecture/a2a.md](architecture/a2a.md#how-replies-work)). Receivers never `a2a_send` back; their turn output is the reply. A reply never earns a reply. If the caller is external (the visualizer), the reply comes back to the proxy and the visualizer shows it |
@@ -70,7 +70,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | provenance record | Per proxy-created session: parent, root, depth, creator session. Written before the first send |
 | root | The first session of a chain. The loop guard counts per root |
 | hop | A message's position in a chain: the hop of the message that started the sending session's running turn, plus one. External-entry messages have hop 0 |
-| loop guard | Spend limits: `a2a.loopGuard.maxDepth` (8), `a2a.loopGuard.maxFanoutPerRoot` (64), off with `a2a.loopGuard.enabled: false` |
+| loop guard | Spend limits: `a2a.loopGuard.maxDepth` (8), `a2a.loopGuard.maxFanoutPerRoot` (64), off with `a2a.loopGuard.enabled: false`. Read once at proxy start, no hot reload |
 | external entry | The proxy's A2A endpoint `POST /agents/{ns}/{name}`. agentgateway routes writer-Agent traffic to it by path (it can't route on the A2A body); the demo controls call the same code in-process. For external requests the proxy itself is the caller that receives the automatic reply |
 | channel instance | A runtime, in-proxy pub-sub group: one writer session plus one listener session per listener Agent. Not a Kubernetes object |
 | channel setup | What the proxy does for a sessionless request to a writer Agent: create the listener sessions, create the instance, send to a new writer session, return its session ID. All or nothing |
@@ -156,6 +156,7 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `a2a.task.id`, `a2a.task.state` | span attributes on `a2a.watch` (the same names as kagent's runtime `a2a.request` span) |
 | `collab.created_by`, `collab.parent_session_id`, `collab.session_name` (the readable name) | log attributes of `collab.session.created` |
 | `collab.message_id`, `collab.queued`, `collab.queue_position` | metadata on the external entry's response Message |
+| `collab.agent`, `collab.session_id`, `collab.message_kind`, `collab.message_id`, `collab.channel`, `collab.in_reply_to`, `collab.task_id` | metadata on every message the proxy delivers: the caller envelope's fields, with the line's values |
 | `collab.policy.decision`, `collab.policy.invalid`, `collab.kv.change`, `collab.object.fetch`, `collab.object.upload`, `collab.message.failed`, `collab.queue.changed`, `collab.turn.ended`, `collab.session.created`, `collab.demo.cache.changed` | log events (no message text) |
 | `channel.instance_created`, `channel.setup_failed`, `channel.publish` | channel log events |
 | `collab.link=session_previous` | span link attribute |

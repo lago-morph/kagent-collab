@@ -33,7 +33,7 @@ func (e *Entry) watch(deliverSC trace.SpanContext, namespace, name string, turn 
 		attribute.String(AttrTargetAgent, agent),
 		attribute.String(AttrTargetSessionID, turn.Session),
 	})
-	defer e.records.endTurn(turn.Session, deliverSC)
+	defer e.records.EndTurn(turn.Session, deliverSC)
 
 	ticker := time.NewTicker(e.cfg.Watch.PollInterval)
 	defer ticker.Stop()
@@ -73,7 +73,7 @@ func (e *Entry) watch(deliverSC trace.SpanContext, namespace, name string, turn 
 	span.End()
 
 	// Clear the running turn before the live view hears the turn ended.
-	e.records.endTurn(turn.Session, deliverSC)
+	e.records.EndTurn(turn.Session, deliverSC)
 	turn.State = string(state)
 	turn.End = liveview.At(now).Ptr()
 	e.sink.Turn(turn)

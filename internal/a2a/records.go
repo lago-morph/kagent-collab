@@ -14,10 +14,6 @@ import (
 // out (a2a.md "Internal enqueue": newest 2,000).
 const MaxMessages = 2000
 
-// Role values of a SessionRecord (a2a.md "Provenance records"). Phase 0
-// (foundations) only has external-entry roots.
-const RoleExternal = "external"
-
 // MessageRecord is one message the forwarder handled. In phase 0 every record
 // is a kind=send from the external entry. Parts and Result are the parts as
 // sent and as read from GetTask, never joined, trimmed or rewritten; callers
@@ -39,31 +35,28 @@ type MessageRecord struct {
 	EndedAt time.Time
 }
 
-// SessionRecord is the provenance of one session (a2a.md "Provenance
-// records"), with the live-view record the forwarder resends whole on every
-// change.
-type SessionRecord struct {
-	SessionID      string
-	Agent          string // "namespace/name"
-	CreatedByProxy bool
-	Parent         string // "" for the external entry
-	Root           string
-	Depth          int
-	Role           string
-	CreatedAt      time.Time
-	View           liveview.Session
+// Turn is a session's running turn, as the forwarder started it: the message
+// whose delivery started it, that message's root and hop (what the loop
+// guard inherits for messages sent during the turn), and the a2a.deliver span
+// context (what an MCP call without traceparent parents on).
+type Turn struct {
+	MessageID string
+	Root      string
+	Hop       int
+	Deliver   trace.SpanContext
 }
 
 // Records is the forwarder's in-memory state: message records (newest
-// MaxMessages), session records, and per session the a2a.deliver span
-// context of its running turn and of its previous delivery. A proxy restart
-// loses it all.
+// MaxMessages), session and root provenance records, and per session its
+// running turn and the a2a.deliver span context of its previous delivery. A
+// proxy restart loses it all.
 type Records struct {
 	mu       sync.Mutex
 	order    []string
 	messages map[string]*MessageRecord
 	sessions map[string]*SessionRecord
-	running  map[string]trace.SpanContext
+	roots    map[string]*RootRecord
+	running  map[string]Turn
 	previous map[string]trace.SpanContext
 }
 
@@ -72,7 +65,8 @@ func NewRecords() *Records {
 	return &Records{
 		messages: map[string]*MessageRecord{},
 		sessions: map[string]*SessionRecord{},
-		running:  map[string]trace.SpanContext{},
+		roots:    map[string]*RootRecord{},
+		running:  map[string]Turn{},
 		previous: map[string]trace.SpanContext{},
 	}
 }
@@ -123,7 +117,7 @@ func (r *Records) Session(id string) (SessionRecord, bool) {
 }
 
 // putSessionIfAbsent stores s unless the session is known, and returns the
-// stored record and whether s was stored.
+// stored record and whether s was stored. A root gets its RootRecord.
 func (r *Records) putSessionIfAbsent(s SessionRecord) (SessionRecord, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -131,7 +125,31 @@ func (r *Records) putSessionIfAbsent(s SessionRecord) (SessionRecord, bool) {
 		return *old, false
 	}
 	r.sessions[s.SessionID] = &s
+	if s.Root == s.SessionID {
+		r.rootLocked(s.Root)
+	}
 	return s, true
+}
+
+// Root returns a copy of one root record.
+func (r *Records) Root(id string) (RootRecord, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rr, ok := r.roots[id]
+	if !ok {
+		return RootRecord{}, false
+	}
+	return *rr, true
+}
+
+// rootLocked returns the root record, creating it. r.mu must be held.
+func (r *Records) rootLocked(id string) *RootRecord {
+	rr, ok := r.roots[id]
+	if !ok {
+		rr = &RootRecord{Root: id}
+		r.roots[id] = rr
+	}
+	return rr
 }
 
 // updateView changes a session's live-view record and returns the new one.
@@ -150,10 +168,17 @@ func (r *Records) updateView(id string, f func(*liveview.Session)) (liveview.Ses
 // turn, if the forwarder started one that hasn't ended. It has the shape of
 // mcp.TurnContexts.
 func (r *Records) RunningTurn(sessionID string) (trace.SpanContext, bool) {
+	t, ok := r.Turn(sessionID)
+	return t.Deliver, ok
+}
+
+// Turn returns the session's running turn, if the forwarder started one that
+// hasn't ended.
+func (r *Records) Turn(sessionID string) (Turn, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	sc, ok := r.running[sessionID]
-	return sc, ok
+	t, ok := r.running[sessionID]
+	return t, ok
 }
 
 // previousDelivery is the a2a.deliver span context of the session's last
@@ -171,16 +196,19 @@ func (r *Records) setPreviousDelivery(sessionID string, sc trace.SpanContext) {
 	r.previous[sessionID] = sc
 }
 
-func (r *Records) startTurn(sessionID string, sc trace.SpanContext) {
+// StartTurn records the session's running turn once a delivery is accepted.
+func (r *Records) StartTurn(sessionID string, t Turn) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.running[sessionID] = sc
+	r.running[sessionID] = t
 }
 
-func (r *Records) endTurn(sessionID string, sc trace.SpanContext) {
+// EndTurn clears the session's running turn, if it is still the one whose
+// delivery had the span context deliver.
+func (r *Records) EndTurn(sessionID string, deliver trace.SpanContext) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if cur, ok := r.running[sessionID]; ok && cur.Equal(sc) {
+	if cur, ok := r.running[sessionID]; ok && cur.Deliver.Equal(deliver) {
 		delete(r.running, sessionID)
 	}
 }
