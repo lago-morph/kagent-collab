@@ -244,9 +244,10 @@ The span `mcp.tool/<name>` (kind SERVER) carries these attributes:
 - `collab.session_id`, `collab.agent` (`ns/name`), `collab.tool`;
 - `gen_ai.conversation.id` (= caller session ID) and `gen_ai.agent.id` (= `ns/name`), so TraceQL joins the proxy's spans with kagent's;
 - `collab.decision`, `collab.mode` (when policy ran);
-- `error.code` on failure.
+- `collab.parent_source` (`header`, `session_turn` or `none`);
+- `error.code` on failure, including an auth failure of a `tools/call` request (401/503).
 
-It's a child of the incoming `traceparent`, if the harness sends one. Arguments and results aren't put on spans (payloads can be large). Components log their own events. See [observability.md](observability.md).
+It's a child of the incoming `traceparent`, if the harness sends one (`header`). Without one it parents on the caller session's running turn (`session_turn`, from `mcp.TurnContexts`, which the A2A forwarder provides from phase 1 (A2A); until then such calls are roots), else it is a new root (`none`). The HTTP layer opens the span for a single `tools/call` request of an enabled tool, so it covers authentication: with `traceparent`, `identity.resolve` is its child. Without `traceparent` the session must be known to find its turn, so `identity.resolve` runs before the span opens and is not its child. Arguments and results aren't put on spans (payloads can be large). Components log their own events. See [observability.md](observability.md).
 
 ## Dependencies (by interface)
 
@@ -254,7 +255,8 @@ It's a child of the incoming `traceparent`, if the harness sends one. Arguments 
 - `policy.Engine` (`Verbs` for `collab_list`)
 - `reconciler.Cache`
 - `a2a.Forwarder`, `channels.Publisher`, `kv.Service`, `objects.Service`
-- `liveview.Sink` (indirectly, through the components)
+- `liveview.Sink` (indirectly, through the components; the core tools emit no live events)
+- `mcp.TurnContexts` (optional; the running turn of a session, for `collab.parent_source=session_turn`)
 - `telemetry.Tracer`
 
 ## Integration tests

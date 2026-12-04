@@ -1,0 +1,86 @@
+1
+00:00:00,210 --> 00:00:04,233
+Phase 0 (foundations) demo.
+The visualizer at /ui: the System view, kept live by the proxy
+
+2
+00:00:04,233 --> 00:00:08,754
+Every backend is healthy: the proxy, the kagent controller,
+agentgateway and telemetry (collector, Grafana)
+
+3
+00:00:08,754 --> 00:00:13,263
+The test Agents echo-a and echo-b, read from kagent,
+each with its session count and a link to the kagent UI
+
+4
+00:00:13,263 --> 00:00:16,429
+A request now enters through the proxy's external entry:
+POST /agents/kagent/echo-a  "Call the collab_whoami tool."
+
+5
+00:00:16,429 --> 00:00:23,038
+Its trace row appears at once, pushed over SSE without a reload
+(trace fe9459c8…)
+
+6
+00:00:23,038 --> 00:00:27,169
+The turn is done. Next, echo-a's link to the kagent UI
+
+7
+00:00:27,169 --> 00:00:33,833
+The kagent UI, through kagent-front. The session the proxy created
+is in the sidebar as echo-a-ef00067c (the first 8 characters of the message ID)
+
+8
+00:00:33,833 --> 00:00:39,496
+The chat: the message "Call the collab_whoami tool.",
+then echo-a's call to the collab_whoami tool
+
+9
+00:00:39,496 --> 00:00:46,531
+collab_whoami returns echo-a's own identity: Agent kagent/echo-a, its uid,
+its labels, and its own session 01a22e1d…
+
+10
+00:00:46,531 --> 00:00:51,176
+echo-a's reply: the model restates the same identity as JSON
+(its own text, shown verbatim)
+
+11
+00:00:51,176 --> 00:00:57,525
+Back in the visualizer, the trace row's link opens the trace in Grafana
+
+12
+00:00:57,525 --> 00:01:04,007
+One trace in Tempo: the proxy's root span POST /agents/kagent/echo-a,
+then the kagent controller and the echo-a runtime
+
+13
+00:01:04,007 --> 00:01:09,806
+In the echo-a runtime: the model call (generate_content claude-haiku-4-5)
+and the tool call execute_tool collab_whoami
+
+14
+00:01:09,806 --> 00:01:16,944
+Down to the same call served by the proxy's MCP layer:
+mcp.tool/collab_whoami, in the same trace
+
+15
+00:01:16,944 --> 00:01:23,223
+Its attributes carry the caller's session and Agent,
+set by the proxy from the request
+
+16
+00:01:23,223 --> 00:01:31,066
+Each footer item links to that component's logs in Loki
+
+17
+00:01:31,066 --> 00:01:36,568
+The proxy's newest log line, collected centrally in Loki: collab.turn.ended
+for this message, with the same trace_id fe9459c8…
+
+18
+00:01:36,568 --> 00:01:41,569
+Phase 0 (foundations): a session calls collab_whoami and sees its own Agent
+and session, the trace shows in Grafana, and /ui loads

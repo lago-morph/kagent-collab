@@ -128,8 +128,18 @@ There is no audit mode.
 ```go
 type Primitive string // "a2a" | "channel" | "kv" | "object"
 
+// Subject is the parts of identity.Principal policy uses. The MCP layer and
+// the A2A forwarder build it from the resolved Principal.
+type Subject struct {
+    SessionID string
+    Namespace string            // Principal.Agent.Namespace
+    Name      string            // Principal.Agent.Name
+    UID       string            // Principal.Agent.UID
+    Labels    map[string]string // Principal.Agent.Labels
+}
+
 type Request struct {
-    Subject   identity.Principal
+    Subject   Subject
     Primitive Primitive
     Kind      string // "Agent" | "Channel" | "KVStore" | "ObjectStore"
     Namespace string
@@ -146,14 +156,14 @@ type Decision struct {
 
 type Engine interface {
     Decide(ctx context.Context, req Request) (Decision, error) // error only for target not found
-    Verbs(ctx context.Context, subject identity.Principal, kind, namespace, name string) []string
+    Verbs(ctx context.Context, subject Subject, kind, namespace, name string) []string
 }
 ```
 
 ## Decision procedure
 
 ```
-1. The caller is already a resolved Principal (identity). No principal -> never reaches policy.
+1. The caller is already a resolved Principal (identity), mapped to a Subject. No principal -> never reaches policy.
 2. Look up the target object in the informer cache.
      missing (or deletionTimestamp set) -> ErrNotFound -> tool returns not_found
 3. mode = policy.mode[primitive]
@@ -213,7 +223,7 @@ Each decision is reported to the live view in-process (`liveview.Sink`), which d
 
 ## Dependencies
 
-- `identity.Principal`, for the subject.
+- `identity.Principal`, for the subject: callers map it to `policy.Subject` (session ID and the Agent's namespace, name, UID and labels).
 - The informer cache, for Agents (metadata only, for annotations), Channels, KVStores and ObjectStores ([crds.md](crds.md)).
 - Config `policy.mode.*`.
 

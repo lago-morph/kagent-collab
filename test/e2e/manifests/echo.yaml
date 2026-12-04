@@ -1,0 +1,42 @@
+# The test Agents echo-a and echo-b (test-strategy.md "Test agents",
+# deployment-spec 2.9), applied by `make demo-up` step agents. Both run on
+# kagent's own Harness kagent-default with ModelConfig collab-haiku and list
+# only the phase-0 collab tools (plans/phase-0.md, decision 14); phase 1 (A2A)
+# adds a2a_send and its own prompt keys. Prompts come from ConfigMap
+# collab-test-prompts (test/e2e/manifests/prompts/<agent>.p<n>.md), written by
+# the same step.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: echo-a
+  namespace: kagent
+  labels: {collab.kagent.dev/role: test}
+spec:
+  harnessRef: {name: kagent-default}
+  template:
+    inline:
+      modelConfig: {name: collab-haiku}
+      description: Test agent A. Calls a collab tool when asked and reports the result.
+      systemPromptFrom: {name: collab-test-prompts, key: echo-a.p0.md}
+      tools:
+      - mcp:
+          server: {kind: RemoteMCPServer, name: collab}
+          tools: [collab_whoami, collab_list]
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: echo-b
+  namespace: kagent
+  labels: {collab.kagent.dev/role: test}
+spec:
+  harnessRef: {name: kagent-default}
+  template:
+    inline:
+      modelConfig: {name: collab-haiku}
+      description: Test agent B. Answers with one line of text.
+      systemPromptFrom: {name: collab-test-prompts, key: echo-b.p0.md}
+      tools:
+      - mcp:
+          server: {kind: RemoteMCPServer, name: collab}
+          tools: [collab_whoami, collab_list]

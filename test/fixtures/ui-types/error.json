@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "not_found",
+    "message": "message not found (the proxy keeps the newest 2,000)"
+  }
+}

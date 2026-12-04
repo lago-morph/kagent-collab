@@ -338,7 +338,8 @@ kagent's convention (`ui/playwright/README.md`): drive by `data-testid` (kebab c
 - Activity: `activity-list`, `activity-row` items with `data-kind` and `data-trace-id` attributes, filter chips `activity-filter-<kind>`.
 - Denials: `denial-card` with `data-verb`, `data-object`, `data-subject`, and `denial-count`.
 - Inspector: `session-inspector`, `inspector-uuid`, `inspector-open-kagent`, `inspector-trace-link`, `inspector-logs-link`.
-- States: `empty-<panel>`, `state-reconnecting`, `state-offline`, `state-telemetry-delayed`.
+- System view (phase 0, foundations): `system-view`; panels `system-backends`, `system-agents`, `system-collab-objects`, `system-recent-traces`; `backend-<proxy|controller|agentgateway|telemetry>` (with `data-ok`); `agent-row-<agent-name>` (with `data-agent` = `namespace/name`) and its `agent-link`; `collab-object-<kvstore|channel|objectstore>-<name>`; `trace-row-<trace-id>` (with `data-trace-id`) and its `trace-link`; `footer-build` (phase and build).
+- States: `empty-<panel>` (System view: `empty-agents`, `empty-collab-objects`, `empty-recent-traces`), `state-reconnecting`, `state-offline`, `state-telemetry-delayed`. `connection-status` carries `data-state` (`connecting`, `live`, `reconnecting`, `offline`).
 
 ### 9.2 Flows the e2e tests drive (real cluster, real Haiku)
 

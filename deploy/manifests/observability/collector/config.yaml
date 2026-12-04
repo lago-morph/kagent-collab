@@ -1,0 +1,112 @@
+# collab-collector pipelines (architecture/observability.md, "Collector pipelines"
+# and "Central logs for all pods"), otelcol-contrib 0.141.0. hack/demo-up.sh puts
+# this file into ConfigMap collab-collector. Tested by `contract: telemetry/collector`
+# (internal/telemetry/collector_contract_test.go).
+#
+# Env: K8S_POD_NAME (this pod, excluded from filelog), K8S_NODE_NAME (k8sattributes filter).
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317}
+      http: {endpoint: 0.0.0.0:4318}
+  filelog:
+    include: [/var/log/pods/*/*/*.log]
+    # Only this pod's own lines, to avoid a loop (<ns>_<pod>_<uid>/<container>/<n>.log).
+    exclude:
+      - /var/log/pods/observability_${env:K8S_POD_NAME}_*/*/*.log
+    start_at: end
+    include_file_path: true
+    include_file_name: false
+    operators:
+      # CRI lines: sets k8s.namespace.name, k8s.pod.name, k8s.pod.uid and
+      # k8s.container.name (resource) from the path; the body is the message.
+      - type: container
+        id: container
+      # Single-line JSON (kagent, Substrate, the proxy) becomes attributes.
+      - type: json_parser
+        id: json
+        if: 'body matches "^\\s*\\{"'
+        parse_from: body
+        parse_to: attributes
+        on_error: send_quiet
+      # Top-level trace_id/span_id/trace_flags (kagent go/pkg/logging, Substrate,
+      # the proxy) join the line to its trace.
+      - type: trace_parser
+        id: trace
+        if: 'attributes.trace_id != nil'
+        trace_id: {parse_from: attributes.trace_id}
+        span_id: {parse_from: attributes.span_id}
+        trace_flags: {parse_from: attributes.trace_flags}
+        on_error: send_quiet
+      - type: severity_parser
+        id: severity
+        if: 'attributes.level != nil'
+        parse_from: attributes.level
+        on_error: send_quiet
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+    spike_limit_mib: 100
+  batch:
+    timeout: 200ms
+  # The Go ADK records tool arguments and results on spans whatever the capture
+  # setting (google/adk-go#1634); they would carry claim URLs and KV values.
+  transform/drop_tool_payloads:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - delete_matching_keys(span.attributes, "^gcp\\.vertex\\.agent\\.(llm_request|llm_response|tool_call_args|tool_response|data)$")
+  # Substrate wraps actor output as JSON with labels."ate.*": lift them to attributes.
+  transform/lift_ate_labels:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - merge_maps(log.attributes, log.attributes["labels"], "upsert") where IsMap(log.attributes["labels"])
+          - delete_key(log.attributes, "labels") where IsMap(log.attributes["labels"])
+  # By pod UID only (kagent's reference collector): a runtime runs inside a
+  # Substrate worker pod, so a connection IP would name the worker.
+  k8sattributes:
+    auth_type: serviceAccount
+    passthrough: false
+    filter:
+      node_from_env_var: K8S_NODE_NAME
+    pod_association:
+      - sources:
+          - {from: resource_attribute, name: k8s.pod.uid}
+    extract:
+      metadata: [k8s.deployment.name, k8s.daemonset.name, k8s.statefulset.name, k8s.node.name]
+      labels:
+        - {tag_name: app, key: app, from: pod}
+  # Loki indexes service.name; pod logs without one get their container name.
+  resource/service_name:
+    attributes:
+      - {key: service.name, from_attribute: k8s.container.name, action: insert}
+
+exporters:
+  otlp/otel-lgtm:
+    endpoint: otel-lgtm.observability.svc:4317
+    tls: {insecure: true}
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/drop_tool_payloads, batch]
+      exporters: [otlp/otel-lgtm]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/otel-lgtm]
+    logs:
+      receivers: [otlp, filelog]
+      processors: [memory_limiter, transform/lift_ate_labels, k8sattributes, resource/service_name, batch]
+      exporters: [otlp/otel-lgtm]

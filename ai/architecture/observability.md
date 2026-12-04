@@ -65,7 +65,7 @@ Notes, all from `telemetry.md`:
 
 What kagent then emits for a kagent harness turn (`telemetry.md` §"Who emits what", row Go ADK; confirmed by the phase-0 trace check). The service name is the Agent name, with resource `kagent.runtime=adk-go`:
 - an `otelgrpc`/`otelhttp` SERVER span, parent of:
-- `a2a.request` (scope `go/adk/pkg/a2a/server`), with `gen_ai.agent.name` (hyphenated), `gen_ai.agent.id` (`ns/name`), `gen_ai.conversation.id` (= session ID = A2A contextId, also on every span below), `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment` and `user.id`. It spans the whole segment, and is parent of:
+- `a2a.request` (scope `go/adk/pkg/a2a/server`), with `gen_ai.agent.name` (hyphenated), `gen_ai.agent.id` (`ns/name`), `gen_ai.conversation.id` (= session ID = A2A contextId, also on every span below), `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment` and `user.id`. With `returnImmediately` it ends when `SendMessage` returns the submitted task (0.4–1.6 s, measured in phase 0), while the turn runs on under it; the turn's end is the runtime's last `TaskStoreService/SettleTask`. It is the parent of:
   - the ADK's `invoke_agent <agent_underscored>` (scope `gcp.vertex.agent`; hyphens in the Agent name become underscores, so `invoke_agent pr_reviewer`), parent of:
     - `generate_content <model>`, with usage, and below it the Anthropic SDK's `anthropic.messages.create` (`gen_ai.operation.name=chat`, the same usage again);
     - `execute_tool <tool>`, with `gen_ai.tool.name` (e.g. `a2a_send`).
@@ -83,7 +83,7 @@ Substrate's `otel.*` values (`charts/substrate/values.yaml`) are left as `kagent
 ### The proxy's own telemetry
 
 - Go OTel SDK. Resource: `service.name=kagent-collab`, `service.namespace=kagent`, `service.version`.
-- Exports traces, logs (OTLP log records, through an `slog` bridge) and metrics to `collab-collector:4317`. It **also** writes the same logs as JSON to stdout, so `kubectl logs` works when the collector is down.
+- Exports traces, logs (OTLP log records, through an `slog` bridge) and metrics to `collab-collector:4317` (config `telemetry.otlpEndpoint`, OTLP gRPC without TLS). It **also** writes the same logs as JSON to stdout, so `kubectl logs` works when the collector is down.
 - Batch span processor delay is 200 ms and the metric export interval is 5 s.
 - The live view does **not** read telemetry. Components hand their facts to `internal/liveview` directly, through `liveview.Sink` (see [Live view](#live-view-data-flow)). The spans and logs exist for Grafana.
 - The proxy's MCP server (`/mcp`) and A2A front (`/agents/{ns}/{name}`) use `otelhttp`. Its gRPC client to the controller uses `otelgrpc`. Both inject and extract W3C `traceparent`.
@@ -98,10 +98,10 @@ The `collab-collector` DaemonSet does this:
 - It mounts the kind node's `/var/log/pods` read-only (hostPath). kind nodes have the normal kubelet layout.
 - `filelog` receiver with `include: [/var/log/pods/*/*/*.log]`. It excludes its own pod, to avoid a loop. `start_at: end` applies on first start.
 - The `container` operator parses CRI lines and sets `k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name` and `k8s.pod.uid` from the path.
-- A `json_parser` runs when the body starts with `{`. It then:
-  - moves `trace_id`/`span_id`/`trace_flags` onto the record's trace context (`trace_parser`), so kagent, Substrate and proxy lines join their traces;
-  - lifts `labels."ate.*"` to attributes;
-  - maps `level` to severity.
+- A `json_parser` runs when the body starts with `{`, into the record's attributes. Then:
+  - `trace_parser` moves `trace_id`/`span_id`/`trace_flags` onto the record's trace context, so kagent, Substrate and proxy lines join their traces (the key names kagent's `go/pkg/logging` and Substrate write; the proxy uses the same);
+  - `severity_parser` maps `level` to severity;
+  - the processor `transform/lift_ate_labels` lifts the keys of the `labels` map (Substrate's `ate.*`) to attributes and drops the map.
 - `k8sattributes` adds labels. It associates by `k8s.pod.uid` only, as kagent's reference collector does (`telemetry.md` §"Reference collector"). A runtime runs inside a Substrate worker pod, so a connection IP would name the worker.
 - `resource/service_name` sets `service.name` from the container name when no `service.name` is present.
 - Export goes to `otel-lgtm` over OTLP. Loki's native OTLP ingest indexes `service.name`, `k8s.namespace.name`, `k8s.pod.name` and `k8s.container.name` as labels, so `{k8s_namespace_name="kagent"}` works in Grafana.
@@ -112,7 +112,7 @@ The `collab-collector` DaemonSet does this:
 | --- | --- | --- | --- |
 | `traces` | otlp | memory_limiter, `transform/drop_tool_payloads`, batch (200 ms) | `otlp/otel-lgtm` |
 | `metrics` | otlp | memory_limiter, batch | `otlp/otel-lgtm` |
-| `logs` | otlp, filelog | memory_limiter, container/json parsing, k8sattributes, batch (200 ms) | `otlp/otel-lgtm` |
+| `logs` | otlp, filelog (container, json, trace and severity parsing) | memory_limiter, `transform/lift_ate_labels`, k8sattributes, `resource/service_name`, batch (200 ms) | `otlp/otel-lgtm` |
 
 `transform/drop_tool_payloads` follows kagent's reference `transform/genai_content` (`examples/observability/collector-values.yaml`), cut down to the keys the Go ADK writes with capture off:
 
@@ -143,7 +143,7 @@ Span names and most attributes are fixed in the component files. This table puts
 | `demo.action/<action>` | SERVER | none (root of a button press) | `collab.demo.action` (`pr`, `incident`, `probe`, `forget-sessions`, `kv-clear`), `collab.demo.repo` or `collab.demo.alert`, `collab.message_id`, `collab.target_agent`, `collab.target_session_id` (when cached) |
 | `channel.setup` | INTERNAL (under `demo.action/*`) or SERVER (`POST /agents/{namespace}/{name}` from agentgateway) | `demo.action/*` or an external caller | `collab.channel`, `collab.channel_instance_id`. Children: one `kagent.CreateSession` CLIENT per listener, then the writer's `CreateSession` and `a2a.enqueue` |
 | `mcp.tool/<tool>` | SERVER | the caller's `traceparent`, else the session's running turn (see below) | `collab.tool`, `collab.session_id`, `collab.agent`, `collab.decision` (`allow`/`deny`), `collab.mode` (`open`/`enforce`), `error.code` (the shared codes in the [glossary](../glossary.md#error-codes)), **`gen_ai.conversation.id`** (= `collab.session_id`) and **`gen_ai.agent.id`** (`ns/name`), so TraceQL joins proxy and kagent spans on one key; `collab.parent_source` |
-| `identity.resolve` | INTERNAL | `mcp.tool/*` | cache hit/miss |
+| `identity.resolve` | INTERNAL | `mcp.tool/*` | `collab.identity.cache` (`hit`/`miss`), `error.code` on failure |
 | `a2a.enqueue` | PRODUCER | `mcp.tool/a2a_send`, `channel.publish`, `channel.setup`, `demo.action/*`, or (automatic reply) the callee turn's `a2a.watch` | `collab.message_id`, `collab.message_kind` (`send`/`reply`/`channel`), `collab.in_reply_to` (replies), `collab.session_id` (sender), `collab.target_agent`, `collab.target_session_id`, `collab.root_id`, `collab.depth`, `collab.queue_depth` (after enqueue) |
 | `a2a.deliver` | CONSUMER | the stored `a2a.enqueue` context | the same message attributes. Events `a2a.attempt {outcome: busy, accepted or failed; attempt: n}`. Link `session_previous`. Ends when kagent accepts `SendMessage`, or when the message fails. |
 | `a2a.watch` | INTERNAL | `a2a.deliver` | Opens on accept, ends when the task watcher sees the task leave `submitted`/`working`, and emits `collab.turn.ended`. `a2a.task.id`, `a2a.task.state`. |
@@ -236,7 +236,7 @@ Run in phase 0 (foundations) on `kagent-collab-p0` after `kagent install`, otel-
 | --- | --- | --- |
 | S-OBS-1 | Export reachability. Controller, runtime (from inside a Substrate actor through egress), proxy and agentgateway each export to `collab-collector`. | Spans from each `service.name` are visible in Tempo within 10 s. The runtime spans include `a2a.request` and `invoke_agent echo_a` (the ADK writes hyphens as underscores), with `gen_ai.conversation.id` equal to the session ID (measured on the kagent harness: every runtime span carries it). agentgateway spans are **required**: a request through `kagent-edge` gives an agentgateway span that parents the controller's spans. |
 | S-OBS-2 | Trace continuity across proxy-delivered A2A. **Phase 0 form:** one external-entry request -> echo-a's turn -> its `collab_whoami` call; note whether `mcp.tool/collab_whoami` got `parent_source=header`. **Full form, phase 1 (A2A):** one `demo.action` -> echo-a -> `a2a_send` -> echo-b -> automatic reply -> echo-a -> automatic reply to the proxy; note `parent_source` on `mcp.tool/a2a_send`. | All spans (phase 0: the proxy root, delivery, controller, runtime turn and MCP span; phase 1: both sessions and both of echo-a's turns) are in **one** trace ID in Tempo, with no orphan roots, in 5 of 5 runs. |
-| S-OBS-3 | Turn-end lag. Compare the task watcher's `collab.turn.ended` with the end of the runtime's `a2a.request` span, which spans the whole segment. | Measured; the watcher's lag is about the 2 s poll interval. |
+| S-OBS-3 | Turn-end lag. Compare the task watcher's `collab.turn.ended` with the end of the runtime's turn: its last `TaskStoreService/SettleTask` span (the runtime's `a2a.request` ends early, when `SendMessage` returns; measured in phase 0). | Measured; the watcher's lag is about the 2 s poll interval. |
 | S-OBS-6 | Central logs. Loki has controller, proxy, agentgateway, Substrate and actor (worker pod) lines. JSON lines with `trace_id` join their trace in Grafana. | `{k8s_namespace_name="kagent"}` and an actor-label query both return lines. A proxy line links to its trace. |
 | S-OBS-7 | Live-view coverage. Phase 0: a written map of every widget in [ui.md](ui.md) §"Widget data sources" to the `liveview.Sink` call that feeds it and the phase that emits it. Phase 3 (channels) test gate: run both scenario scripts and check that the proxy's own events cover every widget (object widgets again in phase 5 (objects)). | Every widget updates from the proxy's events alone. Any gap is named here with its source (logs first, then traces). |
 

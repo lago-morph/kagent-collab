@@ -122,7 +122,7 @@ The kagent harness also gives every session its own built-in tools, which are no
 | --- | --- |
 | `kagent-collab` (ns `kagent`) | Proxy Deployment and Service: 8090 HTTP. No OTLP receiver |
 | `kagent-controller.kagent:8083` | kagent controller, gRPC (h2c) and HTTP. 8080 is the UI |
-| `kagent-front` | nginx trusted-proxy front for the kagent UI and `/ui`. Injects the shared JWT. Not a login |
+| `kagent-front` | nginx trusted-proxy front for the kagent UI (`kagent-ui:8080`). Injects the shared JWT. Not a login. `/ui` is served by the proxy itself, not through the front |
 | Secret `kagent-collab-identity` | Key `token`: the shared unsigned owner JWT, used by `kagent-front` and the proxy |
 | Gateway `kagent-edge` | agentgateway front door for external A2A (:8080) |
 | AgentgatewayPolicy `kagent-edge-tracing` | Turns on agentgateway's tracing for Gateway `kagent-edge` (`spec.frontend.tracing`), exporting OTLP to `collab-collector` by FQDN. From phase 0; its spans are required in the phase-0 trace check |
@@ -138,9 +138,9 @@ The kagent harness also gives every session its own built-in tools, which are no
 | busy signal | JSON-RPC error `-32004` "resource conflict", reason `UNSUPPORTED_OPERATION`, returned at once when the target session is running a task. The queue's only retry signal |
 | Secret `collab-rustfs-credentials` | RustFS credentials for the proxy and the seed Job |
 | Job `collab-demo-seed`, ConfigMap `collab-demo-objects` | `make demo-seed` object seeding |
-| `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans |
+| `collab-collector` (ns `observability`) | OTel Collector DaemonSet, the only OTLP endpoint producers use. Tails pod logs and exports to otel-lgtm. Its processor `transform/drop_tool_payloads` deletes the tool arguments and results the Go ADK records on spans; `transform/lift_ate_labels` lifts Substrate's `labels."ate.*"` on pod-log lines to attributes. Config in `deploy/manifests/observability/collector/config.yaml` |
 | `otel-lgtm` (ns `observability`) | Grafana all-in-one: Tempo, Loki, Prometheus, Grafana |
-| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; the old name `kagent-collab-demo` is retired ([plans/phase-0.md](plans/phase-0.md) §9). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward` |
+| kind cluster `kagent-collab-p<n>` | The laptop cluster for phase n, for example `kagent-collab-p0` for phase 0 (foundations). Each phase builds a new one from scratch with `make demo-up demo-seed PHASE=<n>`, reruns the earlier phases' e2e tests on it, and then deletes the previous phase's cluster (`make demo-down PHASE=<n-1>`). Context `kind-kagent-collab-p<n>`, kubeconfig `~/.kube/kagent-collab-p<n>.yaml`. kind 0.33.0, node image `$(ai-sandbox-kind-image)` (Kubernetes 1.37.0). The phase-0 spikes used `kagent-collab-dev`; the old name `kagent-collab-demo` is retired ([plans/phase-0.md](plans/phase-0.md) §9). Make targets `demo-up`, `demo-seed`, `demo-reset`, `demo-down`, `demo-forward`, `demo-status`, `demo-smoke`, `bin/kagent` |
 
 ## Telemetry names
 
@@ -150,7 +150,11 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | --- | --- |
 | `mcp.tool/<name>` | SERVER span per tool call. Child `identity.resolve` |
 | `a2a.enqueue` (PRODUCER), `a2a.deliver` (CONSUMER), `a2a.watch`, `channel.setup`, `channel.publish`, `demo.action/<name>` | spans |
-| `collab.session_id`, `collab.agent`, `collab.tool`, `collab.decision`, `collab.mode`, `error.code`, `gen_ai.conversation.id`, `gen_ai.agent.id`, `collab.message_id`, `collab.message_kind`, `collab.in_reply_to`, `collab.target_session_id`, `collab.target_agent`, `collab.root_id`, `collab.depth`, `collab.queue_depth`, `collab.parent_source` | span attributes |
+| `collab.session_id`, `collab.agent`, `collab.tool`, `collab.decision`, `collab.mode`, `error.code`, `gen_ai.conversation.id`, `gen_ai.agent.id`, `collab.message_id`, `collab.message_kind`, `collab.in_reply_to`, `collab.target_session_id`, `collab.target_agent`, `collab.root_id`, `collab.depth`, `collab.queue_depth`, `collab.parent_source`, `collab.identity.cache` (`hit`/`miss`, on `identity.resolve`) | span attributes |
+| `a2a.attempt` (with `outcome` = `busy`, `accepted` or `failed`, and `attempt` = n) | span event on `a2a.deliver` |
+| `a2a.task.id`, `a2a.task.state` | span attributes on `a2a.watch` (the same names as kagent's runtime `a2a.request` span) |
+| `collab.created_by`, `collab.parent_session_id`, `collab.session_name` (the readable name) | log attributes of `collab.session.created` |
+| `collab.message_id`, `collab.queued`, `collab.queue_position` | metadata on the external entry's response Message |
 | `collab.policy.decision`, `collab.policy.invalid`, `collab.kv.change`, `collab.object.fetch`, `collab.object.upload`, `collab.message.failed`, `collab.queue.changed`, `collab.turn.ended`, `collab.session.created`, `collab.demo.cache.changed` | log events (no message text) |
 | `channel.instance_created`, `channel.setup_failed`, `channel.publish` | channel log events |
 | `collab.link=session_previous` | span link attribute |
@@ -173,6 +177,11 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `a2a.loopGuard.enabled`, `a2a.loopGuard.maxDepth`, `a2a.loopGuard.maxFanoutPerRoot` | true, 8, 64 | a2a |
 | `config.runtimeDefaults.builtinTools.disableAskUser` (kagent Helm value) | `true` in `deploy/kind/kagent-values.yaml` (kagent's default is `false`) | deployment |
 | `limits.objects.presignSeconds`, `limits.objects.maxBytes` | 300, 16 MiB | object store |
+| `phase` | 0 (the deployment sets the phase being shown, 0..7) | proxy (snapshot `phase`; the `mcp.tools` default) |
+| `grafanaBaseUrl` | `http://localhost:3000/grafana` (EC2: `https://<demo-host>/grafana`) | admin (`/ui/api/health`) |
+| `telemetry.otlpEndpoint` | `collab-collector.observability.svc:4317` (OTLP gRPC, plaintext) | telemetry |
+
+The `mcp.tools` default follows `phase`: `[core]` in phase 0 (foundations), plus `a2a` from phase 1 (A2A), `kv` from phase 2 (KV), `channel` from phase 3 (channels) and `object` from phase 5 (objects). The proxy reads the file `/etc/collab/config.yaml` (ConfigMap `kagent-collab`); a key it doesn't know is a startup error.
 
 ## Test tiers
 

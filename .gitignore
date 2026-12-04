@@ -1,3 +1,18 @@
 # beads (bd) runtime files
 *.gate.lock*
 .beads-credential-key
+
+# build outputs and local tools
+bin/
+internal/admin/uidist/*
+!internal/admin/uidist/.gitkeep
+test/e2e/out/
+test/ui-e2e/out/
+test/demo/out/
+
+# UI
+ui/node_modules
+ui/dist
+ui/.yarn/
+ui/test-results/
+ui/playwright-report/

@@ -55,7 +55,7 @@ ui/src/api/               types.ts (the contracts below), client.ts (fetch + Eve
 ui/src/store/             store.ts (reducer + useSyncExternalStore), selectors.ts
 ui/src/components/        one folder per component below
 ui/src/theme/theme.ts
-ui/tests/                 Playwright component tests (mocked backend)
+ui/tests/                 component/ (Vitest + RTL + MSW), playwright/ (Playwright, mocked backend), shared fixtures
 internal/admin/uidist/    go:embed target, filled by `make ui`
 ```
 
@@ -175,6 +175,10 @@ interface Snapshot {
 - Each event has `id: <epoch>.<seq>`, `event: <type>`, and `data: <JSON>`. `seq` increases by one per event, per epoch.
 - Query: `?since=<seq>`. `Last-Event-ID` (set by `EventSource` on reconnect) wins over the query.
 - The server keeps the newest 5,000 events. If `since` is older, or the epoch in `Last-Event-ID` is not the current one, the first event is `resync` and the client refetches the snapshot.
+- Without `since` or `Last-Event-ID` the stream starts with the next event.
+- `resync` carries no `id`, and the server ends the response right after it. `reason` is `epoch` (another proxy start), `expired` (the seq left the ring) or `invalid` (a malformed id, or a seq ahead of the server). The client closes its `EventSource`, reloads the snapshot and opens a new stream with the snapshot's `seq`; otherwise the browser would reconnect with the same stale `Last-Event-ID` and get `resync` again.
+- A subscriber that falls 256 events behind is dropped: its response ends, and `EventSource` reconnects with `Last-Event-ID` and replays from the ring. Other subscribers are never blocked.
+- Lists in the snapshot are oldest first and are `[]`, never `null`, when empty. In `caches`, `null` means no session is cached.
 
 Every event comes from the proxy's own components, in-process:
 
@@ -271,6 +275,8 @@ Graph layout is deterministic and needs no layout library:
 
 ui-spec.md decides which panels show in which phase. The UI reads `snapshot.phase`.
 
+Links to the kagent UI (System view Agents, later the inspector) need no config: on EC2 the ALB serves the kagent UI at `/` on the same host as `/ui`, so the base is the page's origin; on the laptop, a page on `localhost:8090` (the `collab` port-forward) links to `localhost:8082` (the `ui` port-forward, deployment-spec 2.11). `ui/src/api/links.ts` (`kagentUiBase`) holds the rule. The footer health items link to Loki pod-log queries by namespace and pod-name prefix (`kagent-collab-`, `kagent-controller-`, `kagent-edge-`, and the `observability` namespace for telemetry).
+
 ## State handling
 
 - One store: a plain reducer over `{epoch, seq, ...Snapshot, connection}`, exposed with `useSyncExternalStore`. Components use memoized selectors, so an `edge` event doesn't re-render `KvTable`.
@@ -312,7 +318,7 @@ Every ui-spec widget is fed by the proxy's own events. Check S-OBS-7 (observabil
 | Recent traces | the proxy's own root spans |
 | Health and Grafana URL | `/ui/api/health`, polled |
 
-No widget needs logs or traces. Turns the proxy did not start are not shown.
+No widget needs logs or traces. Turns the proxy did not start are not shown. The written S-OBS-7 map, which names the `liveview.Sink` call, the component and the first phase for each widget, is in [spikes/observability.md](../spikes/observability.md#s-obs-7-live-view-coverage-the-written-map).
 
 ## Tests
 
@@ -331,7 +337,7 @@ These are named per [test-strategy.md](test-strategy.md).
   - reconnect with `Last-Event-ID`;
   - resync on a new epoch;
   - the proxy-unreachable banner.
-- `contract: ui/types`. A Go test emits sample JSON for every snapshot and event type. A Vitest test parses it with the TS types and runtime guards. Both run in CI, and drift fails.
+- `contract: ui/types`. A Go test (`internal/admin/uitypes_contract_test.go`) emits sample JSON for the snapshot (full and empty), every event type (`event-<type>.json`, as `{id, event, data}`), health, a message and an error body into `test/fixtures/ui-types/`, and fails if the committed files differ (regenerate with `-args -update-ui-fixtures`). A Vitest test parses them with the TS types and runtime guards. Both run in CI, and drift fails.
 - `contract: admin/serving`: `/ui` redirect, cache headers, SPA fallback, `/ui/api` never falls back to HTML, actor-JWT rejection.
 - `contract: admin/demo-actions`, with the fake controller:
   - first and second PR click: `CreateSession` once, then a send to the cached session, both through the external entry code;

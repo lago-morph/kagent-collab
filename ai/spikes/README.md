@@ -93,6 +93,39 @@ Not run, and why:
 - **`ResolveAgentIdentity` with a session's forwarded token:** not re-run. Replaying a captured session JWT from this host was refused by the session's permission policy. The call is controller-side and harness-independent, and the token it takes has the same claims on the kagent harness (row above), so the earlier pass stands.
 - **trusted-proxy UI check:** harness-independent, not re-run.
 
+## Phase 0 (foundations) deployment A on `kagent-collab-p0` (bead `kc-ef8.18`, 2026-11-30)
+
+Built from nothing with `make demo-up PHASE=0` (steps 1 to 5 and `kagent-front`), checked with `make demo-smoke PHASE=0`, then deleted with `make demo-down PHASE=0` and rebuilt once to prove nothing was applied by hand.
+
+| Check | Result |
+| --- | --- |
+| kind config on Kubernetes 1.37.0 (ai-sandbox image) | **Pass.** kubeadm accepts the three feature gates and `certificates.k8s.io/v1beta1` unchanged; `clustertrustbundles` and `podcertificaterequests` are served. |
+| agentgateway v1.7.0 tracing, AgentgatewayPolicy `kagent-edge-tracing` | **Pass with the gRPC `url` form** (`http://collab-collector.observability.svc.cluster.local:4317`, `protocol: GRPC`), first try; the HTTP form was not needed. Status `Accepted=True`, `Attached=True` on Gateway `kagent-edge`. A `POST /agents/kagent/<name>` through `kagent-edge` with a `traceparent` gives one trace with services `agentgateway` (spans `POST /agents/*` and `POST kagent-controller.kagent.svc.cluster.local:8083`) and `kagent-controller`; the controller's span is a child of agentgateway's. |
+| Gateway's Service | `kagent-edge.kagent.svc:8080`, as expected (type LoadBalancer, pending on kind). |
+| kagent UI through `kagent-front` | **Pass.** The UI calls the controller with gRPC-Web under `/api/`. `AgentService/ListAgents` through the front returns `grpc-status 0` and lists the Agents in `kagent` (checked with a temporary Agent); straight to `kagent-ui` without the token it gets `grpc-status 16` "invalid credentials". |
+| Collector | `:13133` answers; Loki has `filelog` lines for `{k8s_namespace_name="kagent"}`; `contract: telemetry/collector` passes (validate, span and CRI lines to a fake sink, tool payloads deleted, own pod excluded). |
+| `bin/kagent` checksum | A wrong pin stops `make demo-up` at its first step with "CHECKSUM MISMATCH". |
+| Times | First build 314 s, rebuild from nothing 278 s (`kagent install` 146 s, observability 72 s mostly the otel-lgtm image pull, cluster 35 s, edge 21 s, front 4 s). Re-running `make demo-up` on the live cluster converges in 32 s. |
+| Node memory | 3.65 GiB after the rebuild, idle, with no Agents and no proxy. |
+
+## Phase 0 (foundations) e2e run on `kagent-collab-p0` (bead `kc-ef8.20`, 2026-11-30)
+
+`make e2e PHASE=0` (`test/e2e/phase0/`, real Haiku, serial) on the cluster T13 deployed, with the proxy, the test Agents and T15's ui-e2e sessions on it. The checks carried over from the harness switch (bead `kc-ef8.6`) now run against the proxy. Observability results (S-OBS-1, 2, 3, 6) are in [observability.md](observability.md).
+
+Two full runs passed back to back (122 s and 118 s), with no `flaky-model` retry.
+
+| Check | Result |
+| --- | --- |
+| `P0/proxy-ready` | **Pass.** `/readyz` 200 `ready`; the proxy's `proxy ready` log line lists `informers-synced`, `jwks-loaded`, `owner-probe` (the trusted-proxy owner probe; there is no insecure fallback); `/ui/api/health` all ok. |
+| `P0/whoami` (and `ResolveAgentIdentity` with a session's forwarded token, called by the proxy) | **Pass.** `echo-a`'s `collab_whoami` result (the tool's `function_response` part, which the Go ADK wraps as `{output: {...}}`) has the session ID, `kagent/echo-a` and the Agent's `metadata.uid`; the `mcp.tool/collab_whoami` span has the same session and Agent and no error. That result exists only because the proxy resolved the session's actor token with `ResolveAgentIdentity`. |
+| Harness built-ins and reasoning | **Pass.** Every `generate_content claude-haiku-4-5` span reports 0 reasoning tokens (1,995 and about 2,170 input tokens for a one-tool turn); no `ask_user` call or span, the task ends `COMPLETED`, and the controller config has `disableAskUser: true`. Tool lists are not on spans (content capture off), so "no `ask_user` offered" is read from the config and the turn, not from the model request. |
+| `P0/identity-one-audience` | **Pass.** `echo-one-audience` (RemoteMCPServer `collab-one-audience`, `aud: [kagent-collab]`): the proxy's `identity.resolve` spans end with `error.code` `unauthenticated`, each with a `ResolveAgentIdentity` client span whose status is the controller's `UNAUTHENTICATED`. The harness gets HTTP 401 on its MCP `initialize`/`tools/list`, so the session runs **without** the collab tools (no tool call reaches the proxy; the model says it has no such tool, tries `bash`, or calls `collab_whoami` anyway and gets the ADK's "tool 'collab_whoami' not found" error) and the task still ends `COMPLETED`: the refusal is silent to the model. |
+| `P0/create-then-send` | **Pass.** The external entry creates the session (`CreateSession`, 0.1–0.5 s, ends before `a2a.deliver` starts), sends to it, and a second request with that `contextId` lands in the same session. The owner's `ListSessions{all_creators, agent}` lists it with its readable name `echo-b-<first 8 of collab.message_id>` and the owner as creator; both tasks are terminal; the SSE stream carried the `session` and both turns' ends. |
+| `P0/edge-routing` | **Pass.** Through `kagent-edge`, `/agents/kagent/pr-reviewer` gets the proxy's `-32001` with `collab_code` `not_found`; `/agents/kagent/echo-a` gets the controller's plain 401 without the owner token and kagent's `-32001` `TASK_NOT_FOUND` with it, in a trace with only `agentgateway` and `kagent-controller` spans. |
+| `P0/fake-fidelity` | **Pass, after one fix to the fake.** Owner auth (bare `X-User-Id`, Basic, non-JWT → `Unauthenticated`), `CreateSession` (contextId = id, creator = the owner principal, the Agent's uid, the name, state `RUNTIME_STATE_READY`), `GetSession` (unknown → `NotFound`), `ListSessions` paging and limit 101 → `InvalidArgument`, `ResolveAgentIdentity` header rules (→ `Unauthenticated`; the owner token as an actor token → `Unauthenticated`), A2A without `A2A-Version` → `-32009` naming "0.3", bare `X-User-Id` → HTTP 401, `SendMessage` → submitted in the session, a second send → `-32004` "resource conflict" `UNSUPPORTED_OPERATION` in 57–93 ms, `GetTask` → completed, empty `status.message`, the answer in one artifact of one text part, unknown task → `-32001`. **The fix:** `CreateSession` for an unknown Agent is `FailedPrecondition` "Agent does not have a ready prepared revision" on the real controller, not `NotFound`; the fakecontroller now answers the same. |
+| gVisor on WSL2 | **Pass**, implied by every turn above. |
+| Node memory (`kagent-collab-p0` only; the full capacity measurement is `kc-i4u.7`) | idle **5.23 GiB** before the run (proxy, `echo-a`, `echo-b`, T15's ui-e2e sessions and the sessions of earlier runs, no turn running); peak **5.30 GiB** during the run (second run: 5.30 idle, 5.35 peak). Sampled with `docker stats` every 5 s by `hack/e2e.sh`. Idle memory creeps up by about 0.05–0.2 GiB per run, as each run leaves about a dozen idle sessions behind (phase 0 has no `demo-reset`); the freshly built cluster idled at 4.0 GiB with the proxy and Agents (T13). |
+
 ## Still open
 
 Nothing in phase 0 is waiting on the owner. The doc fixes found by these spikes are beads under epic `kc-1jk`.

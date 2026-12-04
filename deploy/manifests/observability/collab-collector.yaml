@@ -1,0 +1,97 @@
+# collab-collector: the only OTLP endpoint producers know, and the central pod-log
+# tail (deployment-spec 2.6, architecture/observability.md). Its config is
+# deploy/manifests/observability/collector/config.yaml; hack/demo-up.sh turns it
+# into ConfigMap collab-collector and restarts the DaemonSet when it changes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: collab-collector
+  namespace: observability
+---
+# k8sattributes: pod, namespace and ReplicaSet metadata (Deployment names).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: collab-collector
+rules:
+- apiGroups: [""]
+  resources: [pods, namespaces]
+  verbs: [get, list, watch]
+- apiGroups: [apps]
+  resources: [replicasets]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: collab-collector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: collab-collector
+subjects:
+- kind: ServiceAccount
+  name: collab-collector
+  namespace: observability
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: collab-collector
+  namespace: observability
+  labels: {app: collab-collector}
+spec:
+  selector:
+    matchLabels: {app: collab-collector}
+  template:
+    metadata:
+      labels: {app: collab-collector}
+    spec:
+      serviceAccountName: collab-collector
+      containers:
+      - name: otelcol
+        image: otel/opentelemetry-collector-contrib:0.141.0@sha256:b14234c4bc1b7364629af272e564913bb57bdc9736d45b8b6db5ab3417dc75f9
+        args: [--config=/conf/config.yaml]
+        env:
+        # filelog excludes only this pod's own logs; k8sattributes watches this node only.
+        - name: K8S_POD_NAME
+          valueFrom: {fieldRef: {fieldPath: metadata.name}}
+        - name: K8S_NODE_NAME
+          valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+        ports:
+        - {name: otlp-grpc, containerPort: 4317}
+        - {name: otlp-http, containerPort: 4318}
+        - {name: health, containerPort: 13133}
+        readinessProbe:
+          httpGet: {path: /, port: 13133}
+          periodSeconds: 5
+        livenessProbe:
+          httpGet: {path: /, port: 13133}
+          periodSeconds: 15
+        # root, to read the kubelet's pod log files (mode 0640, owned by root)
+        securityContext:
+          runAsUser: 0
+        resources:
+          requests: {cpu: 50m, memory: 128Mi}
+          limits: {cpu: "1", memory: 512Mi}
+        volumeMounts:
+        - {name: conf, mountPath: /conf}
+        - {name: pods, mountPath: /var/log/pods, readOnly: true}
+      volumes:
+      - name: conf
+        configMap: {name: collab-collector}
+      - name: pods
+        hostPath: {path: /var/log/pods, type: Directory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: collab-collector
+  namespace: observability
+  labels: {app: collab-collector}
+spec:
+  selector: {app: collab-collector}
+  ports:
+  - {name: otlp-grpc, port: 4317, targetPort: 4317}
+  - {name: otlp-http, port: 4318, targetPort: 4318}
+  - {name: health, port: 13133, targetPort: 13133}

@@ -1,0 +1,35 @@
+# The proxy's ServiceAccount and cluster RBAC (deployment-spec 2.8). Phase 0
+# (foundations) needs only the Agent informer (T7) and Kubernetes events; the
+# collab CRD rules (channels, kvstores, objectstores and their /status) arrive
+# with the CRDs in phase 2 (KV) onward. No Secret access: the proxy reads its
+# Secrets as mounted files.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kagent-collab
+  namespace: kagent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kagent-collab
+rules:
+- apiGroups: [api.kagent.dev]
+  resources: [agents]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [events]
+  verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kagent-collab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kagent-collab
+subjects:
+- kind: ServiceAccount
+  name: kagent-collab
+  namespace: kagent

@@ -1,0 +1,7 @@
+{
+  "id": "",
+  "event": "resync",
+  "data": {
+    "reason": "invalid"
+  }
+}
