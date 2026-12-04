@@ -19,9 +19,9 @@ import (
 
 // contract: ui/types (Go half). The Go structs in internal/liveview and
 // internal/admin are the source of ui/src/api/types.ts. This test writes
-// sample JSON for the snapshot, every SSE event type, health, a message and
-// an error body into test/fixtures/ui-types/, and fails if the committed
-// files differ (drift). T11's Vitest half parses the same files with the TS
+// sample JSON for the snapshot, every SSE event type, health, a session's
+// queue, a message and an error body into test/fixtures/ui-types/, and fails
+// if the committed files differ (drift). T11's Vitest half parses the same files with the TS
 // types and runtime guards. Regenerate after a deliberate change with
 //
 //	hack/tool.sh go test -tags contract -run TestUITypes ./internal/admin/ -args -update-ui-fixtures
@@ -132,6 +132,12 @@ func TestUITypes(t *testing.T) {
 	files["health.json"] = admin.HealthResponse{Epoch: fixtureEpoch, OK: false, GrafanaBaseURL: "http://localhost:3000/grafana", Checks: map[string]admin.CheckResult{
 		"proxy": {OK: true, CheckedAt: t1}, "controller": {OK: true, CheckedAt: t0}, "agentgateway": {OK: true, CheckedAt: t0},
 		"collector": {OK: true, CheckedAt: t0}, "otelLgtm": {OK: false, Detail: "GET http://otel-lgtm.observability.svc:3000/grafana/api/health: 503 Service Unavailable", CheckedAt: t0},
+	}}
+	files["queue.json"] = liveview.Queue{SessionID: sessA, Items: []liveview.QueueItem{
+		{MessageID: "msg-0002", Kind: liveview.KindSend, From: liveview.Endpoint{Actor: liveview.ActorVisualizer},
+			Preview: `{"repo":"A","pr":102,"title":"Fix retry jitter","author":"dana"}`, EnqueuedAt: t0, Attempts: 2, TraceID: traceID},
+		{MessageID: "msg-0003", Kind: liveview.KindReply, From: liveview.Endpoint{Session: sessB, Agent: "kagent/echo-b"},
+			Preview: "done", EnqueuedAt: t1, Attempts: 0, TraceID: traceID},
 	}}
 	files["message.json"] = liveview.Message{ID: "msg-0001", Text: "Looks good.\n\n- nit: wrap errors", TraceID: traceID}
 	rec := httptest.NewRecorder()

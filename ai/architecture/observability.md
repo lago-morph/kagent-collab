@@ -156,9 +156,10 @@ Proxy log events (OTLP log records with `event.name`, emitted inside the relevan
 
 | `event.name` | Emitted by | Records |
 | --- | --- | --- |
-| `collab.queue.changed` | a2a | queue count and retrying flag per session (`collab.target_session_id`, `collab.queue_depth`, `collab.retrying`) |
+| `collab.queue.changed` | a2a, when a session's count or retrying flag changes: in `a2a.enqueue` when a message is held, in `a2a.deliver` after an attempt | queue count and retrying flag per session (`collab.target_session_id`, `collab.target_agent`, `collab.queue_depth`, `collab.retrying`) |
+| `collab.queue.deep` | a2a, at WARN, once each time a session's queue grows past `a2a.queue.warnDepth` (20) | `collab.target_session_id`, `collab.target_agent`, `collab.queue_depth`. The live view gets a `warning` with the same code; nothing is dropped |
 | `collab.turn.ended` | a2a, at the end of `a2a.watch` | task ID, session, final task state |
-| `collab.message.failed` | a2a | a queued message kagent refused for a reason other than busy: message ID, target, error |
+| `collab.message.failed` | a2a, in `a2a.deliver` | a queued message kagent refused for a reason other than busy, or no answer within `a2a.sendTimeout`: message ID and kind, target, attempt, `error.code` (`failed_precondition` for a JSON-RPC refusal, `unavailable` for a timeout or an HTTP or transport failure) and the error text |
 | `collab.session.created` | a2a, channels | `collab.session_id`, `collab.agent`, `collab.created_by` (`visualizer`, `channel-setup`, `a2a_send`), `collab.parent_session_id`, `collab.depth`, readable name |
 | `collab.kv.change` | kv | store, key, op, version |
 | `collab.object.fetch`, `collab.object.upload` | objects | claim checks minted; upload seen in the bucket |

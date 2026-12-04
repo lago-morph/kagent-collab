@@ -196,6 +196,22 @@ export interface Health {
   checks: Record<HealthCheckName, CheckResult>;
 }
 
+/** GET /ui/api/sessions/{id}/queue: the messages held for one session, head first. */
+export interface QueueItem {
+  messageId: MessageId;
+  kind: "send" | "reply" | "channel";
+  from: Endpoint;
+  preview: string;
+  enqueuedAt: Time;
+  attempts: number; // > 0: the head, being retried
+  traceId: TraceId;
+}
+
+export interface Queue {
+  sessionId: SessionId;
+  items: QueueItem[];
+}
+
 export interface MessageText {
   id: MessageId;
   text: string;
@@ -448,6 +464,21 @@ export const isHealth: Guard<Health> = (v: unknown): v is Health =>
     grafanaBaseUrl: isStr,
     checks: recordOf(isCheckResult),
   })(v) && HEALTH_CHECKS.every((k) => k in (v as Health).checks);
+
+export const isQueue = shape<Queue>({
+  sessionId: isStr,
+  items: arrOf(
+    shape<QueueItem>({
+      messageId: isStr,
+      kind: oneOf("send", "reply", "channel"),
+      from: isEndpoint,
+      preview: isStr,
+      enqueuedAt: isTime,
+      attempts: isNum,
+      traceId: isStr,
+    }),
+  ),
+});
 
 export const isMessageText = shape<MessageText>({ id: isStr, text: isStr, traceId: isStr });
 

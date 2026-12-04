@@ -11,6 +11,7 @@
 //	GET /ui/api/events           SSE (liveview.View.ServeHTTP)
 //	GET /ui/api/health           Health
 //	GET /ui/api/messages/{id}    liveview.Message, or not_found
+//	GET /ui/api/sessions/{id}/queue  liveview.Queue, or not_found (phase 1, A2A)
 //	any other /ui/api/*          JSON not_found, never HTML
 //
 // Every /ui/api/* error has one body shape, {"error":{"code","message"}},
@@ -105,6 +106,16 @@ type Options struct {
 	// UI is the built SPA (index.html, assets/...). Nil means the embedded
 	// uidist.
 	UI UIFiles
+	// Queues reads the forwarder's per-session queues for
+	// GET /ui/api/sessions/{id}/queue. Nil leaves the route out (not_found).
+	Queues Queues
+}
+
+// Queues is the part of the A2A forwarder the queue endpoint reads
+// (a2a.Forwarder.Queue): the held messages of one session, or false for a
+// session the forwarder doesn't know.
+type Queues interface {
+	Queue(sessionID string) (liveview.Queue, bool)
 }
 
 // Register adds the /ui and /ui/api routes to mux, each request inside an
@@ -135,6 +146,16 @@ func Register(mux *http.ServeMux, o Options) {
 		}
 		WriteJSON(w, m)
 	})
+	if o.Queues != nil {
+		api.HandleFunc("GET /ui/api/sessions/{id}/queue", func(w http.ResponseWriter, r *http.Request) {
+			q, ok := o.Queues.Queue(r.PathValue("id"))
+			if !ok {
+				WriteError(w, CodeNotFound, "session not known to the proxy")
+				return
+			}
+			WriteJSON(w, q)
+		})
+	}
 	api.HandleFunc("/ui/api/", func(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, CodeNotFound, "no such endpoint: "+r.Method+" "+r.URL.Path)
 	})
