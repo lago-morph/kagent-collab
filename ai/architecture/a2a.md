@@ -247,14 +247,14 @@ It exists only to cap spend. All values come from config and hot-reload.
 
 `CreateSession.name` makes proxy-created sessions readable in the kagent sidebar:
 - callee: `collab: <caller-agent> → <agent> <first 8 chars of message_id>`;
-- external: `collab: <agent> <first 8>`; the demo controls pass their own readable name (for example `repo A reviews`, [ui.md](ui.md));
+- external: `<agent>-<short_id>`, as built in phase 0 (foundations); the demo controls pass their own readable name (`pr-<repo>-<short_id>` for PR sessions, [ui.md](ui.md));
 - channels: see [channels.md](channels.md).
 
 Names are not unique in kagent and never used as keys.
 
 ## Owner identity on calls
 
-Every controller call (`CreateSession`, `ListSessions`, A2A `SendMessage`, `GetTask`) goes through `identity.OwnerAuth`, which adds the trusted-proxy bearer. The A2A client also adds `A2A-Version: 1.0` to every A2A call. So every proxy-created session's creator is the same identity the kagent UI uses (`admin@kagent.dev` in insecure mode), and these sessions show in the UI and can be opened from it. The actor's own JWT is never forwarded on these calls ([identity.md](identity.md)).
+Every controller call (`CreateSession`, `ListSessions`, A2A `SendMessage`, `GetTask`) goes through `identity.OwnerAuth`, which adds the trusted-proxy bearer. The A2A client also adds `A2A-Version: 1.0` to every A2A call. So every proxy-created session's creator is the same identity the kagent UI uses (`sub: admin@kagent.dev` in the shared trusted-proxy JWT; there is no insecure mode), and these sessions show in the UI and can be opened from it. The actor's own JWT is never forwarded on these calls ([identity.md](identity.md)).
 
 ## Trace-context propagation
 
