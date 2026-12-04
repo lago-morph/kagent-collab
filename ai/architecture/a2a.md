@@ -91,16 +91,21 @@ Step order. Any failure stops the call and nothing is sent.
 3. Resolve the target Agent from the proxy's informer. Unknown → `not_found`.
 4. If `session_id` is given: `Directory.LookupSession(agent, session_id)`. Not found, or belonging to another Agent → `not_found`. One code on purpose, so session IDs of other Agents can't be probed.
 5. Policy: `send` on the target Agent, the same check with or without `session_id`. Denied → `permission_denied` ([policy.md](policy.md)).
-6. Loop guard (see [Loop guard](#loop-guard)) → `quota_exceeded`.
+6. Loop guard (see [Loop guard](#loop-guard)): the depth check → `quota_exceeded`.
 7. Without `session_id`:
-   1. `CreateSession{agent, request_id = message_id, name}` (see [Session names](#session-names)). It normally returns in about 95 ms (measured); the call waits up to `a2a.createTimeout` (20 s, inside the 25 s MCP call budget). Timeout or error → `unavailable`, or `not_found` / `failed_precondition` if the Agent is gone or not ready.
-   2. Record provenance.
-   3. Enqueue.
+   1. Reserve the fan-out under the root (`LoopGuard.ReserveFanout`) → `quota_exceeded`.
+   2. `CreateSession{agent, request_id = message_id, name}` (see [Session names](#session-names)). It normally returns in about 95 ms (measured); the call waits up to `a2a.createTimeout` (20 s, inside the 25 s MCP call budget). Timeout or error → `unavailable`, or `not_found` / `failed_precondition` if the Agent is gone or not ready. The fan-out reservation is released.
+   3. Record provenance: the caller's own record first if the proxy has never seen it (below), then the callee's (role `callee`, parent the caller, the caller's root, the caller's depth + 1).
+   4. Enqueue.
 
-   With `session_id`: enqueue only.
+   With `session_id`: record the caller (and the target session, if the proxy first sees it), then enqueue.
 8. Return.
 
 The **create order** is fixed by the owner decisions: `CreateSession`, then provenance (parent, root, depth), then the first `SendMessage`. Provenance is written before the message is enqueued, so the callee's first turn always finds its own record.
+
+A caller session the proxy has never seen (a human chatting with it in the kagent UI) gets its own provenance record before its message is enqueued: a root at depth 0, not created by the proxy. The automatic reply then lands on a session the live view knows.
+
+`Forwarder.Send(ctx, principal, SendRequest)` in `send.go` runs these steps; ctx carries the `mcp.tool/a2a_send` span, which gets `collab.message_id`, `collab.target_agent` and `collab.target_session_id` (and `collab.decision`, `collab.mode` from the policy check), and `a2a.enqueue` is its child. Its errors carry their proxy code (`SendError`, or `QuotaError` for the loop guard), which the MCP layer turns into the error object.
 
 ### External entry `POST /agents/{namespace}/{name}` (proxy, port 8090)
 
@@ -213,7 +218,7 @@ States: `IDLE`, `DELIVERING`, `WAIT_RETRY`, `WAIT_TURN`.
 
 ## Provenance records
 
-In memory, keyed by session ID. Created for sessions the proxy creates, and for sessions it first sees as a delivery target.
+In memory, keyed by session ID. Created for sessions the proxy creates, for sessions it first sees as a delivery target, and for an `a2a_send` caller it has never seen (a root).
 
 ```go
 type SessionRecord struct {
@@ -249,12 +254,12 @@ It exists only to cap spend. All values come from config, read once when the pro
   - Replies are not checked, so a reply is always delivered. They carry the hop of the message they answer.
 - **Root** is inherited the same way.
 - **Fan-out** counts at `CreateSession` time (`LoopGuard.ReserveFanout`, before the create; channel setup reserves all its sessions at once). A failed create releases its count. With `enabled: false` the count still runs, but nothing is refused.
-- **Refusal.** `quota_exceeded` with `details: {limit: "max_depth" | "max_fanout_per_root", value, root_id}`. The live view shows it. There are no hourly or global caps.
+- **Refusal.** `quota_exceeded` with `details: {limit: "max_depth" | "max_fanout_per_root", value, root_id}`. The live view shows it as a refused edge (`status: refused` with `loopGuard: {limit, value, max, rootId}`, [ui.md](ui.md)): nothing is created, enqueued or sent. There are no hourly or global caps.
 
 ## Session names
 
 `CreateSession.name` makes proxy-created sessions readable in the kagent sidebar:
-- callee: `collab: <caller-agent> → <agent> <first 8 chars of message_id>`;
+- callee: `collab: <caller-agent> → <agent> <first 8 chars of message_id>`, with Agent names without their namespace (`collab: echo-a → echo-b 1a2b3c4d`);
 - external: `<agent>-<short_id>`, as built in phase 0 (foundations); the demo controls pass their own readable name (`pr-<repo>-<short_id>` for PR sessions, [ui.md](ui.md));
 - channels: see [channels.md](channels.md).
 

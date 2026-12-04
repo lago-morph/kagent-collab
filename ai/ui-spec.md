@@ -197,7 +197,7 @@ Policy probe buttons are optional; see section 10.
 - Kinds, each with its own label, icon and line style (section 5): **send** (`a2a_send`, or a visualizer request), **reply** (the proxy delivering a callee's final output into the caller session when its task ends; a reply to the visualizer is labelled "reply to webhook handler" or "reply to alert sender"), **publish** (`channel_publish`), **delivery** (one per listener), **queued** (held because the target is busy) and **delivered from queue**. A reply names the message it answers, so clicking a reply highlights that message.
 - A row shows time, sender Agent and short session ID, target, kind, a one-line preview of the text (the caller envelope line is stripped from the preview and shown as the sender instead), and "trace ->". Clicking the row expands the full message text, which the proxy kept when it forwarded the message; for a publish, the JSON payload is shown pretty-printed.
 - A message kagent refused for a reason other than busy shows as a failed row and a red-tipped edge ("not delivered: <error>"). The demo is broken at that point; nothing is retried and no reply follows.
-- Loop-guard stops show as a warning-pill row: "Loop guard: depth 9 > max 8, not sent".
+- Loop-guard stops show as a warning-pill row: "Loop guard: depth 9 > max 8, not sent" (a fan-out stop: "Loop guard: 65 sessions under one root > max 64, not sent"). The data is the refused edge ([architecture/ui.md](architecture/ui.md)).
 - A turn started outside the proxy (someone chatting in the kagent UI) is not shown: no message passed through the proxy.
 
 ### 4.3 Per-session queue counts

@@ -136,7 +136,9 @@ Result: `{message_id, session_id, created, queued, queue_position?}`. Without `s
 
 Errors: `invalid_argument`, `too_large`, `not_found`, `permission_denied`, `quota_exceeded`, `failed_precondition`, `unavailable`, `internal`.
 
-Dispatch: `a2a.Forwarder.Send(ctx, principal, SendRequest)`.
+The golden `inputSchema` (`internal/mcp/testdata/a2a_send.input_schema.json`) requires `agent` and `message`, allows no other field, and carries the name and UUID rules as `pattern`s and `message` as `minLength: 1`, so a bad name, a bad UUID or an empty message is `invalid_argument` before the forwarder is called. The 64 KiB limit (`too_large`, `details.limit: message`) and the bare-name resolution are the forwarder's, which checks the arguments again as its step 2.
+
+Dispatch: `a2a.Forwarder.Send(ctx, principal, SendRequest)` (`mcp.Deps.A2A`; `mcp.New` refuses a config whose `mcp.tools` has `a2a` without it). The forwarder's errors carry their own code (`a2a.SendError`, `a2a.QuotaError`), which the MCP layer copies into the error object with `retryable` and `details`.
 
 ### channel_publish
 

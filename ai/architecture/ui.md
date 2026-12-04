@@ -107,10 +107,11 @@ interface Edge {                    // one message that passed through the proxy
   id: MessageId;
   kind: 'send' | 'reply' | 'channel';
   from: { session?: SessionId; agent?: AgentRef; actor?: 'visualizer' };  // actor set for external-entry messages
-  to: { session?: SessionId; agent?: AgentRef; actor?: 'visualizer' };    // actor set for a reply to an external caller
+  to: { session?: SessionId; agent?: AgentRef; actor?: 'visualizer' };    // actor set for a reply to an external caller; no session on a refused send that would have created one
   inReplyTo?: MessageId; taskId?: string;                // replies only
   channel?: { name: AgentRef; instanceId: string };
-  status: 'queued' | 'delivered' | 'failed';
+  status: 'queued' | 'delivered' | 'failed' | 'refused'; // refused: the loop guard stopped an a2a_send; never queued or sent
+  loopGuard?: { limit: 'max_depth' | 'max_fanout_per_root'; value: number; max: number; rootId: SessionId };  // refused only
   attempts: number; preview: string;  // first 200 chars of the body, from the forwarder's record
   at: Time; deliveredAt?: Time; traceId: TraceId;
 }
@@ -138,6 +139,8 @@ interface Denial { id: string; subject: { agent: AgentRef; sessionId: SessionId 
 interface DemoCaches { repos: Record<'A' | 'B', SessionId | null>;
   responders: Record<AgentRef, SessionId | null> }
 ```
+
+A **refused edge** is an `a2a_send` the loop guard stopped: one `edge` with `status: 'refused'` and `loopGuard` set (`value` is the hop, or the sessions created under the root, the send would have reached; `max` the configured limit). It is never queued, sent or upserted again, and its full text is in `GET /ui/api/messages/{id}`. The visualizer shows it as the loop-guard warning-pill row of ui-spec §4.2, for example "Loop guard: depth 9 > max 8, not sent" from `max_depth`, `value` 9 and `max` 8.
 
 A **review** is `pr-reviewer`'s automatic reply to a PR request from the visualizer. The proxy keeps, per demo PR request, the repo and PR number under its `message_id`; when a reply arrives with that `in_reply_to`, it emits a `review` keyed by repo and PR. Replies to alerts arrive the same way and show as edges and activity rows "reply to alert sender".
 
@@ -185,7 +188,7 @@ Every event comes from the proxy's own components, in-process:
 | `event` | `data` | Emitted by |
 | --- | --- | --- |
 | `session` | `Session` (upsert by id) | session created (forwarder, channel setup, demo controls), queue changed, delivery accepted, task watcher turn end |
-| `edge` | `Edge` (upsert by id; status moves queued to delivered or failed) | forwarder: enqueue (send, reply, channel), deliver, failed message |
+| `edge` | `Edge` (upsert by id; status moves queued to delivered or failed; a loop-guard refusal is one `refused` edge) | forwarder: enqueue (send, reply, channel), deliver, failed message, loop-guard refusal (`a2a_send`) |
 | `turn` | `Turn` (upsert by session + taskId) | forwarder (delivery accepted = start), task watcher (task end) |
 | `kv` | `KvStoreView` (the whole store) | KV change, then the KV snapshot handler |
 | `objects` | `ObjectEntry[]` (the whole list) | claim check minted (fetch or upload), upload seen in the bucket |

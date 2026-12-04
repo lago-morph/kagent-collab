@@ -4,13 +4,14 @@ import (
 	"fmt"
 
 	"kagent-collab/proxy/internal/config"
+	"kagent-collab/proxy/internal/liveview"
 )
 
 // Loop-guard limits, the quota_exceeded details.limit values (a2a.md "Loop
 // guard", mcp-layer.md "Error object").
 const (
-	LimitMaxDepth         = "max_depth"
-	LimitMaxFanoutPerRoot = "max_fanout_per_root"
+	LimitMaxDepth         = liveview.LimitMaxDepth
+	LimitMaxFanoutPerRoot = liveview.LimitMaxFanoutPerRoot
 )
 
 // CodeQuotaExceeded is the proxy error code of a loop-guard refusal.

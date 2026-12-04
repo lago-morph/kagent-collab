@@ -105,6 +105,15 @@ func TestUITypes(t *testing.T) {
 		}
 	}
 
+	// A send the loop guard refused: a refused edge with its limit, in the
+	// snapshot (the edge event's shape is the same Edge).
+	v.Edge(liveview.Edge{
+		ID: "msg-0002", Kind: liveview.KindSend,
+		From: liveview.Endpoint{Session: sessB, Agent: "kagent/echo-relay"}, To: liveview.Endpoint{Agent: "kagent/echo-relay"},
+		Status: liveview.StatusRefused, LoopGuard: &liveview.LoopGuard{Limit: liveview.LimitMaxDepth, Value: 9, Max: 8, RootID: sessA},
+		Preview: `{"relay": 1}`, At: t1, TraceID: traceID,
+	})
+
 	// The snapshot, filled as admin serves it.
 	snap := v.Snapshot()
 	snap.Epoch = fixtureEpoch

@@ -32,6 +32,11 @@ type Forwarder struct {
 	clock   Clock
 	base    context.Context
 
+	// a2a_send's lookups (send.go); nil until set in Deps.
+	agents   AgentLookup
+	sessions SessionLookup
+	policy   Decider
+
 	hooks   replyHooks
 	metrics metrics
 
@@ -41,7 +46,9 @@ type Forwarder struct {
 
 // NewForwarder builds the forwarder. ctx bounds deliveries and task watches,
 // which outlive the requests that start them; it is the proxy's lifetime.
-// Only Config, Controller and Sink are used (and Clock and Meter, if set).
+// Config, Controller and Sink are required; Clock and Meter are optional.
+// Agents, Sessions and Policy are what Send (a2a_send) needs; without them
+// Send answers internal.
 func NewForwarder(ctx context.Context, d Deps) (*Forwarder, error) {
 	switch {
 	case d.Controller == nil:
@@ -66,6 +73,7 @@ func NewForwarder(ctx context.Context, d Deps) (*Forwarder, error) {
 		cfg: d.Config, ctrl: d.Controller, sink: d.Sink, records: records,
 		prov: NewProvenance(records, d.Sink), guard: NewLoopGuard(d.Config.LoopGuard, records),
 		clock: clock, base: ctx, queues: map[string]*queue{},
+		agents: d.Agents, sessions: d.Sessions, policy: d.Policy,
 	}
 	m, err := f.newMetrics(d.Meter)
 	if err != nil {

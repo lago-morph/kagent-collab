@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?/)?[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+      "description": "The target Agent: namespace/name, or a bare name in your namespace."
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Optional. A session of that Agent (a UUID) to continue. Without it a new session is created."
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The message text, at most 64 KiB. It is delivered exactly as written."
+    }
+  },
+  "required": ["agent", "message"],
+  "additionalProperties": false
+}

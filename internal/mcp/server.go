@@ -50,6 +50,9 @@ type Deps struct {
 	// running turn (collab.parent_source=session_turn). Nil makes such calls
 	// root spans (none).
 	Turns TurnContexts
+	// A2A is the forwarder's a2a_send (a2a.Forwarder.Send), required when
+	// mcp.tools has a2a.
+	A2A A2ASender
 }
 
 // Server is the MCP endpoint. It is an http.Handler for Path.
@@ -59,6 +62,7 @@ type Server struct {
 	policy          policy.Engine
 	modes           config.Modes
 	turns           TurnContexts
+	a2a             A2ASender
 	callTimeout     time.Duration
 	maxRequestBytes int64
 	tools           map[string]*tool
@@ -82,6 +86,9 @@ func New(d Deps) (*Server, error) {
 	if d.Resolver == nil || d.Cache == nil || d.Policy == nil {
 		return nil, errors.New("mcp: Resolver, Cache and Policy are required")
 	}
+	if d.Config.ToolEnabled(config.GroupA2A) && d.A2A == nil {
+		return nil, errors.New("mcp: mcp.tools has a2a, so A2A is required")
+	}
 	if d.Config.MCP.CallTimeout <= 0 || d.Config.MCP.MaxRequestBytes <= 0 {
 		return nil, errors.New("mcp: mcp.callTimeout and mcp.maxRequestBytes must be positive")
 	}
@@ -91,6 +98,7 @@ func New(d Deps) (*Server, error) {
 		policy:          d.Policy,
 		modes:           d.Config.Policy.Mode,
 		turns:           d.Turns,
+		a2a:             d.A2A,
 		callTimeout:     d.Config.MCP.CallTimeout,
 		maxRequestBytes: d.Config.MCP.MaxRequestBytes,
 		tools:           map[string]*tool{},
@@ -131,7 +139,7 @@ func (s *Server) ToolNames() []string {
 
 // allTools is every tool the proxy has built, in tools/list order.
 func (s *Server) allTools() []*tool {
-	return s.coreTools()
+	return append(s.coreTools(), s.a2aTools()...)
 }
 
 // mustSchema parses a tool's input schema; the schemas are constants.

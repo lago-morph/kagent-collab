@@ -52,6 +52,13 @@ func NewError(code, message string) *Error {
 
 func invalidArgument(message string) *Error { return NewError(CodeInvalidArgument, message) }
 
+// codedError is an error that carries its proxy error code. Components that
+// can't import this package (internal/a2a) return one.
+type codedError interface {
+	error
+	Code() string
+}
+
 // toError maps any error a component (or identity) returns to an error
 // object. Typed errors keep their code, retryable flag and details; an
 // unknown error is internal and its text is not shown (it may hold anything).
@@ -63,6 +70,19 @@ func toError(err error) *Error {
 	var ie *identity.Error
 	if errors.As(err, &ie) {
 		return &Error{Code: ie.Code, Message: ie.Message, Retryable: ie.Retryable}
+	}
+	// A component's own typed error (a2a.SendError, a2a.QuotaError): its
+	// code and message, with retryable and details when it has them.
+	var ce codedError
+	if errors.As(err, &ce) {
+		e := NewError(ce.Code(), ce.Error())
+		if r, ok := ce.(interface{ Retryable() bool }); ok {
+			e.Retryable = r.Retryable()
+		}
+		if d, ok := ce.(interface{ Details() map[string]any }); ok {
+			e.Details = d.Details()
+		}
+		return e
 	}
 	switch {
 	case errors.Is(err, reconciler.ErrUnknownKind):

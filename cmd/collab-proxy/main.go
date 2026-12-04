@@ -106,14 +106,14 @@ func run(configPath, addr string) error {
 	// and its external entry POST /agents/{namespace}/{name}, as the owner,
 	// reporting to the live view. /ui/api/sessions/{id}/queue reads its
 	// queues.
-	entry, err := a2a.New(ctx, a2a.Deps{Config: cfg.A2A, Controller: ident.Kagent, Sessions: ident.Directory, Agents: recon.Cache(), Sink: view})
+	entry, err := a2a.New(ctx, a2a.Deps{Config: cfg.A2A, Controller: ident.Kagent, Sessions: ident.Directory, Agents: recon.Cache(), Policy: engine, Sink: view})
 	if err != nil {
 		return err
 	}
 	// T8: the MCP layer at POST /mcp. The forwarder is its mcp.TurnContexts,
 	// so a tool call without traceparent parents on the caller's running turn
 	// (collab.parent_source=session_turn).
-	mcpServer, err := mcp.New(mcp.Deps{Config: cfg, Resolver: ident.Resolver, Cache: recon.Cache(), Policy: engine, Turns: entry.Forwarder()})
+	mcpServer, err := mcp.New(mcp.Deps{Config: cfg, Resolver: ident.Resolver, Cache: recon.Cache(), Policy: engine, Turns: entry.Forwarder(), A2A: entry.Forwarder()})
 	if err != nil {
 		return err
 	}
