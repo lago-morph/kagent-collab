@@ -2,7 +2,7 @@
 
 // contract: kagent/* (A2A half): SendMessage and GetTask request shape and
 // headers against the fakecontroller; A2A-Version on every call; ErrBusy
-// mapping; other errors keep their code; timeouts; result parts preserved
+// mapping (contract: kagent/busy, TestBusySignal); other errors keep their code; timeouts; result parts preserved
 // byte for byte (artifacts with text, function_call and function_response
 // data parts).
 package kagent_test
@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,6 +176,48 @@ func TestBusyIsErrBusy(t *testing.T) {
 	_, err = e.client.SendMessage(context.Background(), ns, "echo-a", textMessage("three", ""))
 	if !errors.Is(err, kagent.ErrBusy) {
 		t.Fatalf("scripted busy: err = %v", err)
+	}
+	assertA2AHeaders(t, e)
+}
+
+// contract: kagent/busy. Only -32004 "resource conflict" is the busy signal.
+// The other -32004 answers of kagent v1.0.1 and -32009 are plain errors that
+// keep their code, message and data.
+func TestBusySignal(t *testing.T) {
+	e := newEnv(t)
+	e.fake.OnSendMessage(
+		fakecontroller.Busy(),
+		fakecontroller.SendStep{Err: fakecontroller.LifecycleError()},
+		fakecontroller.SendStep{Err: fakecontroller.NotAcceptedError()},
+		fakecontroller.SendStep{Err: fakecontroller.NoRevisionError()},
+		fakecontroller.SendStep{Err: a2a.NewError(a2a.ErrVersionNotSupported, "resource conflict")},
+	)
+	for _, want := range []struct {
+		code   int
+		msg    string
+		reason string
+		busy   bool
+	}{
+		{kagent.CodeBusy, "resource conflict", "UNSUPPORTED_OPERATION", true},
+		{kagent.CodeBusy, "Session cannot accept work during a lifecycle operation", "UNSUPPORTED_OPERATION", false},
+		{kagent.CodeBusy, "input was not accepted; retry after the session becomes available", "KAGENT_SEND_NOT_ACCEPTED", false},
+		{kagent.CodeBusy, "Agent has no successful revision", "UNSUPPORTED_OPERATION", false},
+		{kagent.CodeVersionNotSupported, "resource conflict", "VERSION_NOT_SUPPORTED", false},
+	} {
+		_, err := e.client.SendMessage(context.Background(), ns, "echo-a", textMessage("x", ""))
+		var rpc *kagent.RPCError
+		if !errors.As(err, &rpc) || rpc.Code != want.code || rpc.Message != want.msg || rpc.Method != kagent.MethodSendMessage {
+			t.Fatalf("err = %#v, want code %d %q", err, want.code, want.msg)
+		}
+		if !strings.Contains(string(rpc.Data), want.reason) {
+			t.Fatalf("%q: data %s, want reason %s", want.msg, rpc.Data, want.reason)
+		}
+		if got := errors.Is(err, kagent.ErrBusy); got != want.busy {
+			t.Fatalf("%d %q: errors.Is(ErrBusy) = %v, want %v", want.code, want.msg, got, want.busy)
+		}
+	}
+	if n := len(e.fake.RequestsFor(fakecontroller.MethodSendMessage)); n != 5 {
+		t.Fatalf("%d sends, want 5 (no hidden retries)", n)
 	}
 	assertA2AHeaders(t, e)
 }
