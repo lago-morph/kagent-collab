@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
@@ -45,7 +46,8 @@ func TestQueueContextFull(t *testing.T) {
 	e := newQueueEnv(t, nil)
 	sid := e.session("echo-b")
 	caller := a2a.Endpoint{Agent: ns + "/echo-a", Session: e.session("echo-a")}
-	e.fake.OnSendMessage(fakecontroller.Busy(), fakecontroller.Busy(), shortTask(), longTask)
+	// The last step is for m1's automatic reply into the caller's session.
+	e.fake.OnSendMessage(fakecontroller.Busy(), fakecontroller.Busy(), shortTask(), longTask, longTask)
 
 	ctx, parent := e.spans.TracerProvider.Tracer("test").Start(context.Background(), "mcp.tool/a2a_send")
 	m1 := sendMsg(caller, sid, "first")
@@ -63,6 +65,7 @@ func TestQueueContextFull(t *testing.T) {
 	e.clk.WaitTimers(t, 1)
 	e.clk.Advance(2 * time.Second)
 	e.waitTurnStart(m2.ID.String())
+	e.waitReplyDelivered(caller.Session)
 
 	id1 := m1.ID.String()
 	caller1 := e.spans.Span(t, "mcp.tool/a2a_send")
@@ -104,9 +107,14 @@ func TestQueueContextFull(t *testing.T) {
 
 	// Every attempt's traceparent names its HTTP client span, a child of
 	// a2a.deliver, in the caller's trace.
-	reqs := e.fake.RequestsFor(fakecontroller.MethodSendMessage)
+	var reqs []fakecontroller.Request
+	for _, r := range e.fake.RequestsFor(fakecontroller.MethodSendMessage) {
+		if r.Path == "/agents/"+ns+"/echo-b" { // not m1's reply to echo-a
+			reqs = append(reqs, r)
+		}
+	}
 	if len(reqs) != 4 {
-		t.Fatalf("%d sends, want 4", len(reqs))
+		t.Fatalf("%d sends to echo-b, want 4", len(reqs))
 	}
 	for _, r := range reqs[:3] {
 		if len(r.Traceparent) != 1 || len(r.Traceparent[0]) != 55 || r.Traceparent[0][3:35] != deliver.SpanContext().TraceID().String() {
@@ -131,7 +139,12 @@ func TestQueueContextFull(t *testing.T) {
 
 	// collab.queue.changed: in the enqueue span when the count rises, in the
 	// delivery span when the retrying flag or the count changes.
-	changed := e.spans.LogEvents(a2a.EventQueueChanged)
+	var changed []sdklog.Record
+	for _, rec := range e.spans.LogEvents(a2a.EventQueueChanged) {
+		if v, _ := spanrecorder.LogAttr(rec, a2a.AttrTargetSessionID); v.AsString() == sid { // not the reply's queue
+			changed = append(changed, rec)
+		}
+	}
 	var inEnqueue, inDeliver bool
 	for _, rec := range changed {
 		if rec.SpanID() == enq.SpanContext().SpanID() {

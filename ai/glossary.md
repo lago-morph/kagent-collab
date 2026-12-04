@@ -164,6 +164,7 @@ The visualizer is driven by the proxy's own live event stream, because every sen
 | `a2a.request`, `invoke_agent <agent_underscored>`, `generate_content <model>`, `anthropic.messages.create`, `execute_tool <tool>` | kagent-harness runtime spans (service = Agent name). `a2a.request` carries `gen_ai.agent.id`, `a2a.task.id`, `a2a.task.state`, `kagent.invocation.segment`; the ADK writes the agent name with hyphens as underscores (`invoke_agent pr_reviewer`). Not ours: listed because tests and the trace tree name them |
 | `gcp.vertex.agent.tool_call_args`, `gcp.vertex.agent.tool_response` | Span attributes the Go ADK records with tool arguments and results whatever the capture setting (google/adk-go#1634); `collab-collector` deletes them (`transform/drop_tool_payloads`) before export |
 | `session`, `edge`, `turn`, `kv`, `objects`, `review`, `denial`, `caches`, `policy`, `warning`, `trace`, `resync` | SSE event types on `/ui/api/events` (ids `<epoch>.<seq>`) |
+| `collab.queue.depth` (gauge), `collab.a2a.deliveries`, `collab.policy.denials`, `collab.mcp.calls` (counters) | proxy metrics, for Grafana dashboards only ([architecture/observability.md](architecture/observability.md)) |
 
 ## Config keys
 

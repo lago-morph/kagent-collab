@@ -168,7 +168,7 @@ Proxy log events (OTLP log records with `event.name`, emitted inside the relevan
 | `collab.demo.cache.changed` | demo | repo -> session and responder -> session caches |
 | `channel.instance_created`, `channel.setup_failed`, `channel.publish` | channels ([channels.md](channels.md) §"Live-view events") | channel instances and failed setups |
 
-Metrics (to Prometheus, for Grafana dashboards only; the live view does not read them): `collab.queue.depth` (gauge, no session label), `collab.a2a.deliveries` (counter by `collab.message_kind`, outcome), `collab.policy.denials` (counter by primitive and verb), `collab.mcp.calls` (counter by tool and decision). Token usage comes from kagent's `gen_ai.client.inference.usage.*`.
+Metrics (to Prometheus, for Grafana dashboards only; the live view does not read them): `collab.queue.depth` (gauge: every message held in every inbound queue, no session label), `collab.a2a.deliveries` (counter of delivery attempts by `collab.message_kind` and `outcome`, the `a2a.attempt` values `busy`, `accepted`, `failed`), `collab.policy.denials` (counter by primitive and verb), `collab.mcp.calls` (counter by tool and decision). Token usage comes from kagent's `gen_ai.client.inference.usage.*`.
 
 ### Carrying context through the queue
 

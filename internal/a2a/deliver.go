@@ -53,10 +53,13 @@ func (f *Forwarder) attempt(q *queue, it *item) {
 	cancel()
 	switch {
 	case err == nil:
+		f.delivered(it.dctx, m, OutcomeAccepted)
 		f.accepted(q, it, n, task)
 	case errors.Is(err, kagent.ErrBusy):
+		f.delivered(it.dctx, m, OutcomeBusy)
 		f.busy(q, it, n)
 	default:
+		f.delivered(it.dctx, m, OutcomeFailed)
 		if timedOut {
 			err = fmt.Errorf("no answer within a2a.sendTimeout (%s): %w", f.cfg.SendTimeout, err)
 		}

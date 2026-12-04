@@ -152,7 +152,9 @@ func TestQueueOrder(t *testing.T) {
 	e := newQueueEnv(t, nil)
 	sid := e.session("echo-b")
 	caller := a2a.Endpoint{Agent: ns + "/echo-a", Session: e.session("echo-a")}
-	e.fake.OnSendMessage(shortTask(), shortTask(), shortTask(), shortTask())
+	// Four deliveries to echo-b, and the automatic reply to "one" into the
+	// caller's session ("three"'s turn doesn't end in this test).
+	e.fake.OnSendMessage(shortTask(), shortTask(), shortTask(), shortTask(), shortTask())
 	m0 := sendMsg(a2a.External, sid, "first")
 	e.enqueue(context.Background(), m0)
 	e.waitTurnStart(m0.ID.String())
@@ -167,9 +169,16 @@ func TestQueueOrder(t *testing.T) {
 		t.Fatalf("queueDepth = %d, want 3", s.QueueDepth)
 	}
 	for i := range msgs {
-		e.clk.WaitTimers(t, 1) // the running turn's poll
+		polls := 1 // the running turn's poll
+		if i == 2 {
+			polls = 2 // and the caller's turn for the reply to "one"
+		}
+		e.clk.WaitTimers(t, polls)
 		e.clk.Advance(2 * time.Second)
 		e.waitTurnStart(msgs[i].ID.String())
+		if i == 1 {
+			e.waitReplyDelivered(caller.Session)
+		}
 	}
 	want := []string{m0.ID.String(), msgs[0].ID.String(), msgs[1].ID.String(), msgs[2].ID.String()}
 	got := e.sentIDs()

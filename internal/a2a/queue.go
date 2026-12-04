@@ -104,10 +104,14 @@ func (f *Forwarder) Enqueue(ctx context.Context, m Message) (position int, err e
 	it.edge = edgeFor(m, it.preview, traceID, now)
 
 	// The record and the edge exist before the item can be delivered.
-	f.records.putMessage(MessageRecord{
+	rec := MessageRecord{
 		ID: m.ID.String(), Kind: string(m.Kind), Agent: m.To.Agent, SessionID: m.To.Session,
 		Parts: out.Parts, TraceID: traceID, At: now,
-	})
+	}
+	if m.Kind == KindReply {
+		rec.InReplyTo = m.InReplyTo.String()
+	}
+	f.records.putMessage(rec)
 	f.sink.Message(liveview.Message{ID: m.ID.String(), Text: displayText(m, out), TraceID: traceID})
 	f.sink.Edge(it.edge)
 

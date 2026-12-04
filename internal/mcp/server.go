@@ -45,8 +45,10 @@ type Deps struct {
 	Resolver identity.Resolver
 	Cache    reconciler.Cache
 	Policy   policy.Engine
-	// Turns may be nil until the A2A forwarder records running turns
-	// (phase 1 (A2A)); then calls without traceparent are root spans.
+	// Turns is the A2A forwarder (a2a.Forwarder.RunningTurn) from phase 1
+	// (A2A): a call without traceparent parents on the caller session's
+	// running turn (collab.parent_source=session_turn). Nil makes such calls
+	// root spans (none).
 	Turns TurnContexts
 }
 

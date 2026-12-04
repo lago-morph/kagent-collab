@@ -167,7 +167,7 @@ interface Snapshot {
 
 `GET /ui/api/sessions/{id}/queue` returns the held messages for the inspector: `{sessionId, items: [{messageId, kind, from, preview, enqueuedAt, attempts, traceId}]}` (`liveview.Queue`; `from` is an `Endpoint`). Items are head first; the head being retried after a busy refusal has `attempts` > 0. A session the proxy knows with nothing held gives `items: []`; an unknown session is `not_found`. It reads the forwarder's queue directly ([a2a.md](a2a.md)).
 
-`GET /ui/api/messages/{id}` returns `{id, text, traceId}`: the full message text from the forwarder's own in-memory record, kept for the newest 2,000 messages. For a reply, `text` is the text parts the task watcher read from `GetTask`, joined in order for display only; the stored message keeps its parts unchanged ([a2a.md](a2a.md#reply-parts-and-display)). It returns `not_found` after that. Message text never comes from traces or logs.
+`GET /ui/api/messages/{id}` returns `{id, text, traceId}`: the full message text from the forwarder's own in-memory record, kept for the newest 2,000 messages, and `not_found` after that. For every message `text` starts with its caller envelope line and a blank line. For a reply, the rest is the text parts the task watcher read from `GetTask`, joined in order with no separator for display only (data parts are skipped); the stored message keeps its parts unchanged ([a2a.md](a2a.md#reply-parts-and-display)). Message text never comes from traces or logs.
 
 ### `GET /ui/api/events` (SSE)
 
