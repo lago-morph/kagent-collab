@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
@@ -127,6 +128,10 @@ type Deps struct {
 	// Clock drives the queue's retry timer and the watcher's poll. Nil is
 	// the wall clock; tests pass a fake.
 	Clock Clock
+	// Meter makes the forwarder's metrics (collab.queue.depth,
+	// collab.a2a.deliveries). Nil is the proxy's meter (telemetry.Meter);
+	// tests pass one with a manual reader.
+	Meter metric.Meter
 }
 
 // Entry serves the external entry on top of the forwarder, whose records

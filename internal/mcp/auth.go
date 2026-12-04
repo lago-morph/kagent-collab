@@ -35,7 +35,7 @@ const (
 // TurnContexts finds the running turn of a session, so a tool call that
 // arrives without traceparent can parent on it (observability.md, trace
 // continuity step 5; a2a.md). The A2A forwarder implements it from phase 1
-// (A2A); until then the MCP layer gets nil and such calls are root spans
+// (A2A) (a2a.Forwarder.RunningTurn); with nil, such calls are root spans
 // (collab.parent_source=none).
 type TurnContexts interface {
 	// RunningTurn returns the span context of the session's running turn

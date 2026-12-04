@@ -65,14 +65,12 @@ func (f *Forwarder) watch(w watchedTurn) {
 
 // turnEnded is the watcher's turn-end path, inside a2a.watch: keep the
 // task's result parts verbatim in the message record, emit
-// collab.turn.ended, end a2a.watch, report the turn's end and the session's
-// new state, then signal the queue (TurnEnded), which sends the next held
-// message at once.
-//
-// T3 (automatic replies) adds the reply here, before TurnEnded: for a send
-// or channel message (w.msg.EarnsReply), NewReply(w.msg, taskID, result),
-// enqueued into the caller's queue as a child of a2a.watch, or recorded for
-// an external caller.
+// collab.turn.ended, clear the running turn, report the turn's end and the
+// session's new state (idle, or failed after failed, canceled or rejected),
+// send the automatic reply (reply: enqueued into the caller's queue as a
+// child of a2a.watch, or recorded for an external caller), end a2a.watch,
+// then signal the queue (TurnEnded), which sends the next held message at
+// once.
 func (f *Forwarder) turnEnded(ctx context.Context, span trace.Span, w watchedTurn, task *a2a.Task) {
 	now := f.clock.Now()
 	state := task.Status.State
@@ -88,7 +86,6 @@ func (f *Forwarder) turnEnded(ctx context.Context, span trace.Span, w watchedTur
 		slog.String(AttrTargetAgent, w.agent),
 		slog.String(AttrTargetSessionID, w.turn.Session),
 	)
-	span.End()
 
 	// Clear the running turn before the live view hears the turn ended.
 	f.records.EndTurn(w.turn.Session, w.deliver)
@@ -102,6 +99,8 @@ func (f *Forwarder) turnEnded(ctx context.Context, span trace.Span, w watchedTur
 	}); ok {
 		f.sink.Session(view)
 	}
+	f.reply(ctx, w, task, result, now)
+	span.End()
 	f.TurnEnded(w.turn.Session, w.deliver)
 }
 

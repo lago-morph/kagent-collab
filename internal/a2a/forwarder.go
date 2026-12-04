@@ -5,13 +5,16 @@ import (
 	"errors"
 	"sync"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"kagent-collab/proxy/internal/config"
 	"kagent-collab/proxy/internal/liveview"
 )
 
 // Forwarder moves messages between sessions (a2a.md): one inbound queue per
 // target session (queue.go, deliver.go), the provenance and running-turn
-// records, the loop guard, and the task watcher (watcher.go). Everything is
+// records, the loop guard, the task watcher (watcher.go) and the automatic
+// replies (reply.go). Everything is
 // in memory; a proxy restart loses it all.
 //
 // Callers build a Message, record the target session's provenance (or
@@ -29,13 +32,16 @@ type Forwarder struct {
 	clock   Clock
 	base    context.Context
 
+	hooks   replyHooks
+	metrics metrics
+
 	mu     sync.Mutex
 	queues map[string]*queue
 }
 
 // NewForwarder builds the forwarder. ctx bounds deliveries and task watches,
 // which outlive the requests that start them; it is the proxy's lifetime.
-// Only Config, Controller and Sink are used (and Clock, if set).
+// Only Config, Controller and Sink are used (and Clock and Meter, if set).
 func NewForwarder(ctx context.Context, d Deps) (*Forwarder, error) {
 	switch {
 	case d.Controller == nil:
@@ -56,11 +62,25 @@ func NewForwarder(ctx context.Context, d Deps) (*Forwarder, error) {
 		clock = realClock{}
 	}
 	records := NewRecords()
-	return &Forwarder{
+	f := &Forwarder{
 		cfg: d.Config, ctrl: d.Controller, sink: d.Sink, records: records,
 		prov: NewProvenance(records, d.Sink), guard: NewLoopGuard(d.Config.LoopGuard, records),
 		clock: clock, base: ctx, queues: map[string]*queue{},
-	}, nil
+	}
+	m, err := f.newMetrics(d.Meter)
+	if err != nil {
+		return nil, err
+	}
+	f.metrics = m
+	return f, nil
+}
+
+// RunningTurn returns the a2a.deliver span context of the session's running
+// turn, if the forwarder started one that hasn't ended. The Forwarder is the
+// MCP layer's mcp.TurnContexts: a tool call without traceparent parents on
+// it (collab.parent_source=session_turn).
+func (f *Forwarder) RunningTurn(sessionID string) (trace.SpanContext, bool) {
+	return f.records.RunningTurn(sessionID)
 }
 
 // Records is the forwarder's in-memory state.

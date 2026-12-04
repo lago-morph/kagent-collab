@@ -295,14 +295,20 @@ func (e *env) assertOwnerA2A(r fakecontroller.Request) {
 // order: status.message parts, then every artifact's parts.
 func (e *env) rawTaskParts(agent, taskID string) []json.RawMessage {
 	e.t.Helper()
+	return rawTaskParts(e.t, e.fake, agent, taskID)
+}
+
+// rawTaskParts is env.rawTaskParts for any fake controller.
+func rawTaskParts(t *testing.T, fake *fakecontroller.Controller, agent, taskID string) []json.RawMessage {
+	t.Helper()
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "x", "method": "GetTask", "params": map[string]any{"id": taskID}})
-	req, _ := http.NewRequest(http.MethodPost, e.fake.AgentURL(ns, agent), bytes.NewReader(body))
+	req, _ := http.NewRequest(http.MethodPost, fake.AgentURL(ns, agent), bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("A2A-Version", kagent.A2AVersion)
-	req.Header.Set("Authorization", "Bearer "+e.fake.OwnerToken())
+	req.Header.Set("Authorization", "Bearer "+fake.OwnerToken())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		e.t.Fatal(err)
+		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var out struct {
@@ -318,7 +324,7 @@ func (e *env) rawTaskParts(agent, taskID string) []json.RawMessage {
 		} `json:"result"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		e.t.Fatal(err)
+		t.Fatal(err)
 	}
 	var parts []json.RawMessage
 	if m := out.Result.Status.Message; m != nil {

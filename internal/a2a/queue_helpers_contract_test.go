@@ -38,26 +38,30 @@ type sendCall struct {
 }
 
 // timedCtrl wraps the real kagent client and records, per SendMessage, the
-// fake clock's time and how many sends were in flight at once.
+// fake clock's time and, per target session, how many sends were in flight at
+// once (maxInflight is the most for any one session).
 type timedCtrl struct {
 	a2a.Controller
 	clk *fakeclock.Clock
 
 	mu          sync.Mutex
-	inflight    int
+	inflight    map[string]int
 	maxInflight int
 	sends       []sendCall
 }
 
 func (c *timedCtrl) SendMessage(ctx context.Context, namespace, agent string, msg *a2ago.Message) (*a2ago.Task, error) {
 	c.mu.Lock()
-	c.inflight++
-	c.maxInflight = max(c.maxInflight, c.inflight)
+	if c.inflight == nil {
+		c.inflight = map[string]int{}
+	}
+	c.inflight[msg.ContextID]++
+	c.maxInflight = max(c.maxInflight, c.inflight[msg.ContextID])
 	c.sends = append(c.sends, sendCall{At: c.clk.Now(), ID: msg.ID})
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		c.inflight--
+		c.inflight[msg.ContextID]--
 		c.mu.Unlock()
 	}()
 	return c.Controller.SendMessage(ctx, namespace, agent, msg)
@@ -223,6 +227,20 @@ func (e *qenv) waitTurnStart(id string) liveview.Turn {
 	return tr
 }
 
+// waitReplyDelivered waits until an automatic reply has been delivered into
+// session to.
+func (e *qenv) waitReplyDelivered(to string) {
+	e.t.Helper()
+	e.waitFor("a reply delivered to "+to, func() bool {
+		for _, ed := range sinkOf[liveview.Edge](e.sink, "edge") {
+			if ed.Kind == liveview.KindReply && ed.To.Session == to && ed.Status == liveview.StatusDelivered {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // lastSession is the newest upsert of one session.
 func (e *qenv) lastSession(id string) liveview.Session {
 	var out liveview.Session
@@ -234,11 +252,15 @@ func (e *qenv) lastSession(id string) liveview.Session {
 	return out
 }
 
-// sentIDs are the A2A message IDs of the SendMessage requests the fake got,
-// in order, with each request's configuration.
+// sentIDs are the A2A message IDs of the SendMessage requests the fake got
+// for echo-b (the target of every queue test), in order. Automatic replies
+// to a calling echo-a session are left out.
 func (e *qenv) sentIDs() []string {
 	var out []string
 	for _, r := range e.fake.RequestsFor(fakecontroller.MethodSendMessage) {
+		if r.Path != "/agents/"+ns+"/echo-b" {
+			continue
+		}
 		var p struct {
 			Message struct {
 				ID string `json:"messageId"`

@@ -62,8 +62,14 @@ func TestLiveviewQueue(t *testing.T) {
 		fakecontroller.Accept(fakecontroller.Completes(time.Second, fakecontroller.TextReply("one"))),
 		fakecontroller.Accept(fakecontroller.Completes(time.Second, fakecontroller.TextReply("two"))),
 		fakecontroller.Accept(fakecontroller.Completes(time.Second, fakecontroller.TextReply("three"))),
+		// the automatic reply to "second" into the caller's session
+		fakecontroller.Accept(fakecontroller.Completes(time.Second, fakecontroller.TextReply("thanks"))),
 	)
-	caller := a2a.Endpoint{Agent: "kagent/echo-a", Session: uuid.NewString()}
+	fake.AddAgent(fakecontroller.Agent{Namespace: "kagent", Name: "echo-a", UID: "uid-echo-a"})
+	caller := a2a.Endpoint{Agent: "kagent/echo-a", Session: fake.AddSession("kagent", "echo-a", "echo-a-test", "").GetId()}
+	if _, _, err := fwd.Provenance().Record(ctx, a2a.SessionRecord{SessionID: caller.Session, Agent: caller.Agent, Root: caller.Session, Role: a2a.RoleExternal}, ""); err != nil {
+		t.Fatal(err)
+	}
 	var ids []string
 	for i, body := range []string{"first", "second", "third"} {
 		from := a2a.External

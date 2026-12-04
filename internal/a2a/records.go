@@ -14,15 +14,21 @@ import (
 // out (a2a.md "Internal enqueue": newest 2,000).
 const MaxMessages = 2000
 
-// MessageRecord is one message the forwarder handled. In phase 0 every record
-// is a kind=send from the external entry. Parts and Result are the parts as
+// MessageRecord is one message the forwarder handled: a send, a channel
+// delivery or an automatic reply (an external caller's reply too, which is
+// recorded but never delivered). Parts and Result are the parts as
 // sent and as read from GetTask, never joined, trimmed or rewritten; callers
 // get the record's own slices and must not change them.
 type MessageRecord struct {
 	ID        string // collab message_id = the A2A messageId sent to kagent
 	Kind      string // liveview.Kind*
-	Agent     string // target Agent, "namespace/name"
-	SessionID string // target session
+	Agent     string // target Agent, "namespace/name" ("external" for a reply to an external caller)
+	SessionID string // target session; "" for a reply to an external caller
+	// InReplyTo is, on a reply, the message_id it answers.
+	InReplyTo string
+	// ReplyID is, on a send or channel message, the ID of its automatic
+	// reply, once the task watcher has built it.
+	ReplyID   string
 	Parts     []*a2a.Part
 	TaskID    string        // "" until kagent accepts the send
 	TaskState a2a.TaskState // the last state the task watcher saw

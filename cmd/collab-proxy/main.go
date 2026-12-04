@@ -96,26 +96,29 @@ func run(configPath, addr string) error {
 	if err != nil {
 		return err
 	}
-	// T8: the MCP layer at POST /mcp.
-	mcpServer, err := mcp.New(mcp.Deps{Config: cfg, Resolver: ident.Resolver, Cache: recon.Cache(), Policy: engine})
-	if err != nil {
-		return err
-	}
-	mux.Handle(mcp.Path, mcpServer)
-
-	// T9: the live view (T10's forwarder and task watcher get view as their
+	// T9: the live view (the forwarder and task watcher get view as their
 	// liveview.Sink) and /ui, /ui/api. The health controller check is the
 	// owner's ListSessions{limit: 1} through identity's kagent client.
 	view := liveview.New(liveview.Options{})
 	health := admin.NewHealth(admin.HealthOptions{Epoch: view.Epoch(), GrafanaBaseURL: cfg.GrafanaBaseURL, Controller: ident.Kagent})
 	go health.Run(ctx)
-	// The A2A forwarder (per-session queues, task watcher) and its external
-	// entry POST /agents/{namespace}/{name}, as the owner, reporting to the
-	// live view. /ui/api/sessions/{id}/queue reads its queues.
+	// The A2A forwarder (per-session queues, task watcher, automatic replies)
+	// and its external entry POST /agents/{namespace}/{name}, as the owner,
+	// reporting to the live view. /ui/api/sessions/{id}/queue reads its
+	// queues.
 	entry, err := a2a.New(ctx, a2a.Deps{Config: cfg.A2A, Controller: ident.Kagent, Sessions: ident.Directory, Agents: recon.Cache(), Sink: view})
 	if err != nil {
 		return err
 	}
+	// T8: the MCP layer at POST /mcp. The forwarder is its mcp.TurnContexts,
+	// so a tool call without traceparent parents on the caller's running turn
+	// (collab.parent_source=session_turn).
+	mcpServer, err := mcp.New(mcp.Deps{Config: cfg, Resolver: ident.Resolver, Cache: recon.Cache(), Policy: engine, Turns: entry.Forwarder()})
+	if err != nil {
+		return err
+	}
+	mux.Handle(mcp.Path, mcpServer)
+
 	admin.Register(mux, admin.Options{View: view, Cache: recon.Cache(), Config: cfg, Health: health, Queues: entry.Forwarder()})
 	mux.Handle(a2a.Route, entry)
 	compErr := make(chan error, 1) // the first component failure ends run with it
