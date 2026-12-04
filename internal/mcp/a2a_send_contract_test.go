@@ -156,12 +156,8 @@ func TestA2ASendErrorMapping(t *testing.T) {
 	}
 	// The HTTP layer ends the span after the response is written, so wait
 	// for all eight, then find the refusal's.
-	deadline := time.Now().Add(5 * time.Second)
-	for len(e.spans.Named("mcp.tool/a2a_send")) < 8 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
 	found := false
-	for _, s := range e.spans.Named("mcp.tool/a2a_send") {
+	for _, s := range e.spans.WaitNamed(t, "mcp.tool/a2a_send", 8) {
 		if v, ok := spanrecorder.Attr(s, mcp.AttrErrorCode); ok && v.AsString() == mcp.CodeQuotaExceeded {
 			found = true
 		}
@@ -222,16 +218,9 @@ func TestA2ASendTraceChain(t *testing.T) {
 		t.Fatalf("result %+v", res)
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
-	for len(e.spans.Named(a2a.SpanDeliver)) == 0 || len(e.spans.Named("mcp.tool/a2a_send")) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("a2a.deliver or mcp.tool/a2a_send never ended")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	tool := e.spans.Span(t, "mcp.tool/a2a_send")
-	enq := e.spans.Span(t, a2a.SpanEnqueue)
-	del := e.spans.Span(t, a2a.SpanDeliver)
+	tool := e.spans.WaitSpan(t, "mcp.tool/a2a_send")
+	enq := e.spans.Span(t, a2a.SpanEnqueue) // ended inside the tool call
+	del := e.spans.WaitSpan(t, a2a.SpanDeliver)
 	spanrecorder.AssertParent(t, enq, tool)
 	spanrecorder.AssertParent(t, del, enq)
 	spanrecorder.AssertSameTrace(t, tool, enq, del)

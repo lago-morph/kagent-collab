@@ -64,12 +64,11 @@ func TestTransportNoAuth(t *testing.T) {
 	if _, err := e.connect(nil); err == nil {
 		t.Fatal("connect without Authorization succeeded")
 	}
-	// The tools/call span records the failure.
-	span := e.spans.Named("mcp.tool/collab_list")
-	if len(span) == 0 {
-		t.Fatal("no mcp.tool/collab_list span for the unauthenticated call")
+	// The tools/call spans record the failure. The HTTP layer ends them after
+	// the response is written, so wait for all three.
+	for _, span := range e.spans.WaitNamed(t, "mcp.tool/collab_list", 3) {
+		spanrecorder.AssertAttr(t, span, mcp.AttrErrorCode, mcp.CodeUnauthenticated)
 	}
-	spanrecorder.AssertAttr(t, span[0], mcp.AttrErrorCode, mcp.CodeUnauthenticated)
 }
 
 // contract: mcp/identity-unavailable. Identity unreachable is 503,

@@ -162,12 +162,15 @@ func TestErrorMapping(t *testing.T) {
 		t.Fatalf("identity error: %+v", got)
 	}
 
+	// The HTTP layer ends mcp.tool/<name> after the response is written:
+	// wait for the earlier calls' spans, so the next one ends last.
+	e.spans.WaitNamed(t, "mcp.tool/collab_list", len(codes)+1)
 	e.cache.set(func(c *recordingCache) { c.err = errors.New("secret internals: token=abc") })
 	got := toolError(t, call(t, cs, mcp.ToolList, nil))
 	if got.Code != mcp.CodeInternal || !got.Retryable || strings.Contains(got.Message, "secret") {
 		t.Fatalf("untyped error: %+v", got)
 	}
-	span := e.spans.Named("mcp.tool/collab_list")
+	span := e.spans.WaitNamed(t, "mcp.tool/collab_list", len(codes)+2)
 	spanrecorder.AssertAttr(t, span[len(span)-1], mcp.AttrErrorCode, mcp.CodeInternal)
 }
 
@@ -211,8 +214,8 @@ func TestCallDeadline(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("component ctx was not cancelled")
 		}
-		span := e.spans.Named("mcp.tool/collab_list")
-		spanrecorder.AssertAttr(t, span[len(span)-1], mcp.AttrErrorCode, mcp.CodeUnavailable)
+		span := e.spans.WaitSpan(t, "mcp.tool/collab_list")
+		spanrecorder.AssertAttr(t, span, mcp.AttrErrorCode, mcp.CodeUnavailable)
 	})
 }
 
@@ -247,7 +250,7 @@ func TestToolSpanAttributes(t *testing.T) {
 	}
 	call(t, cs, mcp.ToolList, map[string]any{"kind": "Agent"})
 
-	span := e.spans.Span(t, "mcp.tool/collab_list")
+	span := e.spans.WaitSpan(t, "mcp.tool/collab_list")
 	if span.SpanKind() != trace.SpanKindServer {
 		t.Fatalf("span kind %s, want SERVER", span.SpanKind())
 	}
@@ -291,7 +294,7 @@ func TestTelemetryParentSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		call(t, cs, mcp.ToolWhoami, nil)
-		span := e.spans.Span(t, "mcp.tool/collab_whoami")
+		span := e.spans.WaitSpan(t, "mcp.tool/collab_whoami")
 		spanrecorder.AssertAttr(t, span, mcp.AttrParentSource, "header")
 		assertParent(t, span, parent)
 	})
@@ -302,7 +305,7 @@ func TestTelemetryParentSource(t *testing.T) {
 		id, token := e.session("echo-a")
 		turns[id] = turn
 		call(t, e.mustConnect(token), mcp.ToolWhoami, nil)
-		span := e.spans.Span(t, "mcp.tool/collab_whoami")
+		span := e.spans.WaitSpan(t, "mcp.tool/collab_whoami")
 		spanrecorder.AssertAttr(t, span, mcp.AttrParentSource, "session_turn")
 		assertParent(t, span, turn)
 	})
@@ -312,7 +315,7 @@ func TestTelemetryParentSource(t *testing.T) {
 		turns["some-other-session"] = remoteParent()
 		_, token := e.session("echo-a")
 		call(t, e.mustConnect(token), mcp.ToolWhoami, nil)
-		span := e.spans.Span(t, "mcp.tool/collab_whoami")
+		span := e.spans.WaitSpan(t, "mcp.tool/collab_whoami")
 		spanrecorder.AssertAttr(t, span, mcp.AttrParentSource, "none")
 		spanrecorder.AssertRoot(t, span)
 	})
@@ -320,7 +323,7 @@ func TestTelemetryParentSource(t *testing.T) {
 		e := newEnv(t)
 		_, token := e.session("echo-a")
 		call(t, e.mustConnect(token), mcp.ToolWhoami, nil)
-		span := e.spans.Span(t, "mcp.tool/collab_whoami")
+		span := e.spans.WaitSpan(t, "mcp.tool/collab_whoami")
 		spanrecorder.AssertAttr(t, span, mcp.AttrParentSource, "none")
 		spanrecorder.AssertRoot(t, span)
 	})

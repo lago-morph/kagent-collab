@@ -75,7 +75,7 @@ func TestTelemetryParentSourceForwarder(t *testing.T) {
 	}
 
 	call(t, e.mustConnect(token), mcp.ToolWhoami, nil)
-	span := e.spans.Span(t, "mcp.tool/collab_whoami")
+	span := e.spans.WaitSpan(t, "mcp.tool/collab_whoami")
 	spanrecorder.AssertAttr(t, span, mcp.AttrParentSource, "session_turn")
 	deliver := e.spans.Span(t, a2a.SpanDeliver)
 	if deliver.SpanContext().SpanID() != turn.SpanID() {
@@ -95,7 +95,7 @@ func TestTelemetryParentSourceForwarder(t *testing.T) {
 	}
 	e.spans.Reset()
 	call(t, e.mustConnect(token), mcp.ToolWhoami, nil)
-	after := e.spans.Span(t, "mcp.tool/collab_whoami")
+	after := e.spans.WaitSpan(t, "mcp.tool/collab_whoami")
 	spanrecorder.AssertAttr(t, after, mcp.AttrParentSource, "none")
 	spanrecorder.AssertRoot(t, after)
 }

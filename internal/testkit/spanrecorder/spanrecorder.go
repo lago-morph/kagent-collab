@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -26,14 +27,20 @@ type Recorder struct {
 	Logs           *LogExporter
 	TracerProvider *sdktrace.TracerProvider
 	LoggerProvider *sdklog.LoggerProvider
+
+	ended *endSignal
 }
+
+// WaitTimeout bounds WaitSpan and WaitNamed.
+const WaitTimeout = 10 * time.Second
 
 // New builds a recorder; its providers shut down when the test ends. Pass the
 // providers to the code under test, or call Install.
 func New(t testing.TB) *Recorder {
 	t.Helper()
-	r := &Recorder{Spans: tracetest.NewSpanRecorder(), Logs: &LogExporter{}}
-	r.TracerProvider = sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(r.Spans))
+	r := &Recorder{Spans: tracetest.NewSpanRecorder(), Logs: &LogExporter{}, ended: newEndSignal()}
+	// Processors run in order: a span is in r.Spans before r.ended fires.
+	r.TracerProvider = sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(r.Spans), sdktrace.WithSpanProcessor(r.ended))
 	r.LoggerProvider = sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(r.Logs)))
 	t.Cleanup(func() {
 		_ = r.TracerProvider.Shutdown(context.Background())
@@ -86,6 +93,62 @@ func (r *Recorder) Span(t testing.TB, name string) sdktrace.ReadOnlySpan {
 	}
 	return spans[0]
 }
+
+// WaitNamed waits until at least n spans with this name have ended and
+// returns them all. Use it for spans that end after the code under test has
+// answered, such as mcp.tool/<name>, which the HTTP layer ends once the
+// response is written. It fails the test after WaitTimeout.
+func (r *Recorder) WaitNamed(t testing.TB, name string, n int) []sdktrace.ReadOnlySpan {
+	t.Helper()
+	timeout := time.NewTimer(WaitTimeout)
+	defer timeout.Stop()
+	for {
+		next := r.ended.next() // before the check, so no end is missed
+		if spans := r.Named(name); len(spans) >= n {
+			return spans
+		}
+		select {
+		case <-next:
+		case <-timeout.C:
+			t.Fatalf("spanrecorder: want %d spans %q, got %d after %s (ended: %v)", n, name, len(r.Named(name)), WaitTimeout, r.names())
+		}
+	}
+}
+
+// WaitSpan waits until a span with this name has ended, then returns it as
+// Span does: zero or several fail the test.
+func (r *Recorder) WaitSpan(t testing.TB, name string) sdktrace.ReadOnlySpan {
+	t.Helper()
+	r.WaitNamed(t, name, 1)
+	return r.Span(t, name)
+}
+
+// endSignal is a SpanProcessor that wakes waiters each time a span ends.
+type endSignal struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func newEndSignal() *endSignal { return &endSignal{ch: make(chan struct{})} }
+
+// next returns a channel that is closed when the next span ends.
+func (e *endSignal) next() <-chan struct{} {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ch
+}
+
+func (e *endSignal) OnStart(context.Context, sdktrace.ReadWriteSpan) {}
+
+func (e *endSignal) OnEnd(sdktrace.ReadOnlySpan) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	close(e.ch)
+	e.ch = make(chan struct{})
+}
+
+func (e *endSignal) Shutdown(context.Context) error   { return nil }
+func (e *endSignal) ForceFlush(context.Context) error { return nil }
 
 // NoSpan fails the test if a span with this name ended.
 func (r *Recorder) NoSpan(t testing.TB, name string) {
