@@ -51,7 +51,7 @@ func TestQueueContext(t *testing.T) {
 		fakecontroller.Accept(fakecontroller.Completes(100*time.Millisecond, fakecontroller.TextReply("two"))),
 	)
 	first := e.send("echo-a", "first", "")
-	e.waitTurnEnd(string(first.TaskID))
+	e.waitTurnEnd(first)
 
 	root := e.spans.Span(t, "POST /agents/kagent/echo-a")
 	enq := e.spans.Span(t, a2a.SpanEnqueue)
@@ -104,7 +104,7 @@ func TestQueueContext(t *testing.T) {
 	e.spans.Reset()
 	e.fake.OnListSessions(fakecontroller.Step{})
 	second := e.send("echo-a", "second", first.ContextID)
-	e.waitTurnEnd(string(second.TaskID))
+	e.waitTurnEnd(second)
 	deliver2 := e.spans.Span(t, a2a.SpanDeliver)
 	spanrecorder.AssertLinked(t, deliver2, deliver.SpanContext())
 	links := deliver2.Links()
@@ -124,9 +124,7 @@ func TestQueueContextIncomingTraceparent(t *testing.T) {
 	e.fake.OnSendMessage(fakecontroller.Accept(fakecontroller.Completes(100*time.Millisecond, fakecontroller.TextReply("ok"))))
 	const traceID, parentID = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
 	resp := e.post("echo-a", sendBody(t, "via gateway", ""), http.Header{"Traceparent": {"00-" + traceID + "-" + parentID + "-01"}})
-	if resp.Error != nil {
-		t.Fatalf("error %+v", resp.Error)
-	}
+	e.waitTurnEnd(resultMessage(t, resp))
 	root := e.spans.Span(t, "POST /agents/kagent/echo-a")
 	if root.SpanContext().TraceID().String() != traceID || root.Parent().SpanID().String() != parentID {
 		t.Fatalf("root trace %s parent %s", root.SpanContext().TraceID(), root.Parent().SpanID())

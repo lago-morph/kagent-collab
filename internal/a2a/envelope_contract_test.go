@@ -224,8 +224,7 @@ func TestReplyPartsByteForByte(t *testing.T) {
 			e.fake.OnCreateSession(fakecontroller.Step{})
 			e.fake.OnSendMessage(fakecontroller.Accept(fakecontroller.Completes(150*time.Millisecond, out)))
 			resp := e.send("echo-a", "go", "")
-			taskID := string(resp.TaskID)
-			e.waitTurnEnd(taskID)
+			taskID := e.waitTurnEnd(resp).TaskID
 			rec, ok := e.entry.Records().Message(resp.Metadata[a2a.MetaMessageID].(string))
 			if !ok || !rec.Ended {
 				t.Fatalf("record %+v", rec)

@@ -86,17 +86,18 @@ func EnvelopeMetadata(m Message) map[string]any {
 // envelope metadata):
 //   - send and channel: one text part, the envelope line, a blank line, then
 //     m.Body exactly as given;
-//   - reply: the envelope line as a text part of its own, then m.Parts
-//     unchanged (the same parts, in the same order, with the same content;
-//     data parts keep the JSON kagent sent). A reply of N parts goes out as
-//     N+1 parts.
+//   - reply, and an external-entry send with Parts (a request that was not
+//     exactly one plain text part): the envelope line as a text part of its
+//     own, then m.Parts unchanged (the same parts, in the same order, with
+//     the same content; data parts keep the JSON they arrived with). N parts
+//     go out as N+1 parts.
 //
 // Nothing model-written is joined, trimmed or filtered, even when it starts
 // with its own "[collab]" line: the envelope part is the only addition.
 func Outgoing(m Message) *a2a.Message {
 	line := Envelope(m)
 	var parts a2a.ContentParts
-	if m.Kind == KindReply {
+	if m.Kind == KindReply || m.Parts != nil {
 		parts = make(a2a.ContentParts, 0, len(m.Parts)+1)
 		parts = append(parts, a2a.NewTextPart(line))
 		parts = append(parts, m.Parts...)

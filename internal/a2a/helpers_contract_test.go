@@ -215,17 +215,7 @@ func sendBody(t *testing.T, text, contextID string) string {
 // send posts a text message and returns the accepted response Message.
 func (e *env) send(agent, text, contextID string) *a2ago.Message {
 	e.t.Helper()
-	resp := e.post(agent, sendBody(e.t, text, contextID), nil)
-	if resp.Error != nil {
-		e.t.Fatalf("JSON-RPC error %d %s %s", resp.Error.Code, resp.Error.Message, resp.Error.Data)
-	}
-	var wrapper struct {
-		Message *a2ago.Message `json:"message"`
-	}
-	if err := json.Unmarshal(resp.Result, &wrapper); err != nil || wrapper.Message == nil {
-		e.t.Fatalf("result %s is not {message}: %v", resp.Result, err)
-	}
-	return wrapper.Message
+	return e.sendRaw(agent, sendBody(e.t, text, contextID))
 }
 
 // rpcErr posts a body and returns its JSON-RPC error, failing on success.
@@ -249,20 +239,72 @@ func collabCode(t *testing.T, data json.RawMessage) string {
 	return d.Code
 }
 
-// waitTurnEnd waits for the Sink's turn event with End set for a task.
-func (e *env) waitTurnEnd(taskID string) liveview.Turn {
+// waitTurnEnd waits for the Sink's turn event with End set for the message
+// the entry's response names (collab.message_id); the response has no task.
+func (e *env) waitTurnEnd(resp *a2ago.Message) liveview.Turn {
 	e.t.Helper()
+	messageID := messageIDOf(e.t, resp)
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, tr := range sinkOf[liveview.Turn](e.sink, "turn") {
-			if tr.TaskID == taskID && tr.End != nil {
+			if tr.MessageID == messageID && tr.End != nil {
 				return tr
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	e.t.Fatalf("the watcher never ended task %s; sink: %v", taskID, e.sink.kinds())
+	e.t.Fatalf("the watcher never ended the turn of message %s; sink: %v", messageID, e.sink.kinds())
 	return liveview.Turn{}
+}
+
+// messageIDOf is the entry response's collab.message_id.
+func messageIDOf(t *testing.T, resp *a2ago.Message) string {
+	t.Helper()
+	id, _ := resp.Metadata[a2a.MetaMessageID].(string)
+	if len(id) != 36 {
+		t.Fatalf("response metadata %v has no collab.message_id", resp.Metadata)
+	}
+	return id
+}
+
+// sendParts is a SendMessage request with the given parts and an optional
+// contextId.
+func sendParts(t *testing.T, contextID string, parts ...*a2ago.Part) string {
+	t.Helper()
+	msg := a2ago.NewMessage(a2ago.MessageRoleUser, parts...)
+	msg.ContextID = contextID
+	b, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": "req-1", "method": "SendMessage",
+		"params": &a2ago.SendMessageRequest{Message: msg},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// sendRaw posts a body and returns the accepted response Message.
+func (e *env) sendRaw(agent, body string) *a2ago.Message {
+	e.t.Helper()
+	return resultMessage(e.t, e.post(agent, body, nil))
+}
+
+// resultMessage is the accepted response Message of an entry response.
+func resultMessage(t *testing.T, resp rpcResponse) *a2ago.Message {
+	t.Helper()
+	if resp.Error != nil {
+		t.Fatalf("JSON-RPC error %d %s %s", resp.Error.Code, resp.Error.Message, resp.Error.Data)
+	}
+	var wrapper struct {
+		Message *a2ago.Message `json:"message"`
+	}
+	if err := json.Unmarshal(resp.Result, &wrapper); err != nil || wrapper.Message == nil {
+		t.Fatalf("result %s is not {message}: %v", resp.Result, err)
+	}
+	if string(wrapper.Message.TaskID) != "" {
+		t.Fatalf("response has taskId %s; the entry's response names no task", wrapper.Message.TaskID)
+	}
+	return wrapper.Message
 }
 
 // sentMessage decodes the message of a recorded SendMessage request.

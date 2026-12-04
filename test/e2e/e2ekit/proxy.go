@@ -106,12 +106,15 @@ func (e *RPCError) CollabCode() string {
 	return d.CollabCode
 }
 
-// Sent is the external entry's answer to SendMessage (a2a.md, T10).
+// Sent is the external entry's answer to SendMessage (a2a.md "External
+// entry"): an A2A Message with no task, because the message may still wait
+// in the session's queue. The task is in the proxy's turn record once the
+// message is delivered (Turn.TaskID).
 type Sent struct {
 	MessageID string // collab.message_id: the proxy's id, sent to kagent as messageId
 	SessionID string // contextId
-	TaskID    string // kagent's task id
-	Queued    bool
+	Queued    bool   // collab.queued
+	Position  int    // collab.queue_position
 	At        time.Time
 }
 
@@ -180,7 +183,6 @@ func (p *Proxy) Send(ctx context.Context, ns, agent, text, contextID string) (*S
 	var res struct {
 		Message struct {
 			ContextID string         `json:"contextId"`
-			TaskID    string         `json:"taskId"`
 			Metadata  map[string]any `json:"metadata"`
 		} `json:"message"`
 	}
@@ -189,11 +191,13 @@ func (p *Proxy) Send(ctx context.Context, ns, agent, text, contextID string) (*S
 	if err != nil || rpcErr != nil {
 		return nil, rpcErr, err
 	}
-	s := &Sent{SessionID: res.Message.ContextID, TaskID: res.Message.TaskID, At: at}
+	s := &Sent{SessionID: res.Message.ContextID, At: at}
 	s.MessageID, _ = res.Message.Metadata["collab.message_id"].(string)
 	s.Queued, _ = res.Message.Metadata["collab.queued"].(bool)
-	if s.MessageID == "" || s.SessionID == "" || s.TaskID == "" {
-		return nil, nil, fmt.Errorf("external entry answer lacks message id, contextId or taskId: %+v", res)
+	position, _ := res.Message.Metadata["collab.queue_position"].(float64)
+	s.Position = int(position)
+	if s.MessageID == "" || s.SessionID == "" {
+		return nil, nil, fmt.Errorf("external entry answer lacks message id or contextId: %+v", res)
 	}
 	return s, nil, nil
 }
@@ -201,6 +205,7 @@ func (p *Proxy) Send(ctx context.Context, ns, agent, text, contextID string) (*S
 // Turn is one finished turn, as the proxy recorded it.
 type Turn struct {
 	Sent
+	TaskID  string // kagent's task, from the proxy's turn record
 	TraceID string
 	State   string
 	Start   time.Time // delivery accepted
@@ -208,8 +213,9 @@ type Turn struct {
 	Session liveview.Session
 }
 
-// WaitTurn waits until the proxy's snapshot has the turn of this send ended
-// (the task watcher's own record), within TurnTimeout.
+// WaitTurn waits until the proxy's snapshot has the turn this send started
+// ended (the task watcher's own record, matched by message ID), within
+// TurnTimeout.
 func (p *Proxy) WaitTurn(ctx context.Context, s *Sent) (*Turn, error) {
 	var turn *Turn
 	err := Eventually(ctx, TurnTimeout, Poll, func() error {
@@ -218,13 +224,13 @@ func (p *Proxy) WaitTurn(ctx context.Context, s *Sent) (*Turn, error) {
 			return err
 		}
 		for _, tr := range snap.Turns {
-			if tr.TaskID != s.TaskID || tr.Session != s.SessionID {
+			if tr.MessageID != s.MessageID || tr.Session != s.SessionID {
 				continue
 			}
 			if tr.End == nil {
 				return fmt.Errorf("turn %s still %s", tr.TaskID, tr.State)
 			}
-			turn = &Turn{Sent: *s, TraceID: tr.TraceID, State: tr.State, Start: time.Time(tr.Start), End: time.Time(*tr.End)}
+			turn = &Turn{Sent: *s, TaskID: tr.TaskID, TraceID: tr.TraceID, State: tr.State, Start: time.Time(tr.Start), End: time.Time(*tr.End)}
 			for _, ss := range snap.Sessions {
 				if ss.ID == s.SessionID {
 					turn.Session = ss
@@ -232,7 +238,7 @@ func (p *Proxy) WaitTurn(ctx context.Context, s *Sent) (*Turn, error) {
 			}
 			return nil
 		}
-		return fmt.Errorf("no turn for task %s in the snapshot", s.TaskID)
+		return fmt.Errorf("no turn for message %s in the snapshot yet", s.MessageID)
 	})
 	return turn, err
 }
