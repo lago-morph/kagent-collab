@@ -19,7 +19,7 @@ const (
 
 const (
 	descWhoami = "Who am I, and which collab modes are on? Returns your session ID, your Agent " +
-		"(namespace, name, uid, labels), your short_id (the first 8 hex characters of your session ID) " +
+		"(namespace, name, uid, labels), your short_id (the last 8 hex characters of your session ID) " +
 		"and the policy mode of each collab primitive."
 	descList = "What can I use? Lists the collab objects you can use, other than your own Agent, with " +
 		"their description and the verbs you hold on each. Optional kind: Agent, Channel, KVStore or " +
@@ -68,11 +68,14 @@ type WhoamiResult struct {
 	Modes     Modes       `json:"modes"`
 }
 
-// ShortID is the first 8 hex characters of a session UUID.
+// ShortID is the glossary's short_id: the last 8 hex characters of a
+// session UUID. kagent session IDs are UUIDv7, whose first 48 bits are a
+// millisecond timestamp, so the first 8 hex characters are shared by sessions
+// created within about a minute of each other; the last 8 are random.
 func ShortID(sessionID string) string {
 	hex := strings.ReplaceAll(sessionID, "-", "")
 	if len(hex) > 8 {
-		hex = hex[:8]
+		hex = hex[len(hex)-8:]
 	}
 	return hex
 }

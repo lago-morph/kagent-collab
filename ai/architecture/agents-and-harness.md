@@ -155,7 +155,7 @@ The visualizer owns the exact titles (`ui-spec.md`); prompts depend only on the 
 Purpose: review fictional PRs for repos A and B. One session per repo (the visualizer caches repo → session), so a session sees many PRs for the same repo over time.
 
 1. Parse the request JSON. If it is not a PR request, answer "not a PR request" and stop.
-2. Call `collab_whoami` once per turn and take `sid8` = the first 8 characters of your session ID. (Phase 2 (KV) onward.)
+2. Call `collab_whoami` once per turn and take `sid8` = the `short_id` it returns (the last 8 hex characters of your session ID). (Phase 2 (KV) onward.)
 3. **Tips (phase 2 (KV) onward).** `kv_list(store: pr-tips, prefix: "seed/tips/")` and `kv_list(prefix: "<sid8>/tips/")`; `kv_get` up to three tips that look relevant to the title.
 4. **Context (phase 5 (objects) onward).** Look up the repo in the routing table. For each object, check `test -f /data/workspace/context/pr-context/<object>/.collab-object.json` with the `bash` tool. If missing, call `object_fetch(store: pr-context, object)` and run the returned `command` exactly as given with the `bash` tool. If `object_fetch` returns an error (for example `permission_denied`), note "context unavailable: <object>" and continue. If the command fails, call `object_fetch` once more and rerun; if it fails again, note "context unavailable: <object>" in the review and continue. Never print object contents into the conversation; read files only as needed.
 

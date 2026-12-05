@@ -81,8 +81,8 @@ export const sessionCard = (page: Page, id: string) => prGroup(page).getByTestId
 export const reviewItem = (page: Page, repo: Repo, pr: number) =>
   page.getByTestId(`review-item-${repo.toLowerCase()}-${pr}`);
 
-/** The short session ID the UI shows (api/envelope.ts shortId): the first 8 characters. */
-export const shortId = (id: string) => id.slice(0, 8);
+/** The short session ID the UI shows (ui/src/api/envelope.ts shortId): the glossary's short_id, the last 8 hex characters. */
+export const shortId = (id: string) => id.replaceAll("-", "").slice(-8);
 
 /**
  * Waits for the review of a click: it names the click's session and carries

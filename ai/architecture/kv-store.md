@@ -146,7 +146,7 @@ The PR scenario needs plausible tips already in `pr-tips`. Because the store is 
 
 | Store | Access (enforced from phase 4) | Keys |
 | --- | --- | --- |
-| `kagent/pr-tips` | `pr-reviewer`: read, write | `seed/tips/<topic>` (seeded); `<sid8>/tips/<topic>` and `<sid8>/status` per session, where `<sid8>` is the first 8 hex characters of the session UUID |
+| `kagent/pr-tips` | `pr-reviewer`: read, write | `seed/tips/<topic>` (seeded); `<sid8>/tips/<topic>` and `<sid8>/status` per session, where `<sid8>` is the session's `short_id`, the last 8 hex characters of the session UUID |
 | `kagent/incident-registry` | `platform-incident-responder`, `edge-incident-responder`: read, write. Specialists: none. | `incident/<incident_id>` |
 
 `incident/<incident_id>` values are JSON: `{incident_id, incident_type, summary, status: "active" | "resolved", owner: {agent, session_id}, dependents: [{alert, from_agent, noted_at}], opened_at}`. The edge responder adds itself to `dependents` with a CAS put (`if_version` = the version it read), which is the one place the demo shows CAS doing real work. Prompts are in `agents-and-harness.md`.

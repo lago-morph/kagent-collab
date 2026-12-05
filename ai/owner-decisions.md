@@ -156,7 +156,7 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 - **Results.** Each review is the reviewer's automatic reply to the PR request. It comes back to the proxy (the caller), which shows it in a scrolling message box in the visualizer. There is no demo-only review tool.
 - **KV.**
   - ONE KV store that the PR-reviewer Agent can read and write.
-  - Each session writes tips and status under a key prefix taken from a short unique ID (the first characters of its session UUID).
+  - Each session writes tips and status under a key prefix taken from a short unique ID: `short_id`, the last 8 hex characters of its session UUID. (Owner decision 2026-12-05, beads `kc-dtf.21` and `kc-dtf.22`: kagent session IDs are UUIDv7, whose first 48 bits are a millisecond timestamp, so the first 8 hex characters are shared by sessions created within about a minute of each other. The last 8 are random.)
   - The demo pre-populates plausible tips, and the visualizer shows them.
 - **The visualizer shows:**
   - the repo → session cache filling;

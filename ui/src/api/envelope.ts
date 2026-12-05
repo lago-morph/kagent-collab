@@ -57,5 +57,11 @@ export function splitEnvelope(text: string): { envelope: Envelope | null; body: 
   return { envelope, body: rest };
 }
 
-/** The first 8 characters of a UUID, as kagent shows session IDs. */
-export const shortId = (id: string): string => id.slice(0, 8);
+/**
+ * The glossary's short_id: the last 8 hex characters of a session UUID.
+ * kagent session IDs are UUIDv7, whose first 48 bits are a millisecond
+ * timestamp, so the first 8 hex characters are shared by sessions created
+ * within about a minute of each other; the last 8 are random. Same rule as
+ * the proxy's mcp.ShortID.
+ */
+export const shortId = (id: string): string => id.replaceAll("-", "").slice(-8);

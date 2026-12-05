@@ -328,8 +328,9 @@ type SubmitRequest struct {
 	// creates a new session.
 	SessionID string
 	// Name is the readable name of a created session, as the kagent sidebar
-	// shows it. Empty is "<agent>-<short_id>" (the first 8 characters of the
-	// message_id). The demo controls pass their own, "pr-<repo>-<short_id>".
+	// shows it. Empty is "<agent>-<first 8 characters of the message_id>" (a
+	// random UUIDv4; not the session's short_id). The demo controls pass their
+	// own, "pr-<repo>-<first 8 characters of the actionId>".
 	// Ignored with SessionID.
 	Name string
 	// Body is the message text after the caller envelope line. Set Body or

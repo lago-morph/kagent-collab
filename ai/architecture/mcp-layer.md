@@ -98,7 +98,7 @@ The component files are authoritative for behaviour. The schemas below are the w
 }
 ```
 
-- `short_id` is the first 8 hex characters of the session UUID. Scenario A uses it as the session's KV key prefix.
+- `short_id` is the last 8 hex characters of the session UUID (kagent session IDs are UUIDv7, so the first 8 are a timestamp that sessions created close together share). Scenario A uses it as the session's KV key prefix.
 - `writer_of` appears only on a writer session of a live channel instance. Listener sessions are told nothing about channels.
 - Errors: `unauthenticated`, `unavailable`.
 
@@ -290,7 +290,7 @@ Per tool, against fake components:
 
 Specific:
 
-- `collab_whoami` returns the principal from fakecontroller, `short_id` = first 8 hex chars, the modes from config, and `writer_of` only for a fake writer session;
+- `collab_whoami` returns the principal from fakecontroller, `short_id` = last 8 hex chars, the modes from config, and `writer_of` only for a fake writer session;
 - `collab_list`: open mode lists everything with all verbs; enforce lists only objects with grants; a listener sees no Channels; RustFS down → `objects_error` and the rest still returned; `kind: Foo` → `invalid_argument`;
 - `kv_put` ignores any `updated_by` in arguments (extra field → `invalid_argument`) and records the principal;
 - `a2a_send` and `channel_publish` results carry `message_id`; `a2a_send` always returns `session_id`;

@@ -35,7 +35,7 @@ describe("ui-component: SessionCard", () => {
     const card = screen.getByTestId(`session-card-${S_A}`);
     expect(card).toHaveAttribute("data-state", state);
     expect(within(card).getByTestId("session-state")).toHaveTextContent(state);
-    expect(card).toHaveTextContent("3f2a9c1e");
+    expect(card).toHaveTextContent("2e3f4a5b");
     expect(card).toHaveTextContent(`pr-A-3f2a9c1e`);
   });
 
@@ -63,7 +63,7 @@ describe("ui-component: SessionCard", () => {
     expect(creatorLabel({ ...prSession(S_A, "A"), agent: "kagent/echo-a" }, PR_AGENT)).toBe("visualizer");
     expect(
       creatorLabel({ ...prSession(S_A, "A"), createdBy: "a2a_send", parentSessionId: S_B, depth: 1 }, PR_AGENT),
-    ).toBe("a2a_send from 9c0d77e1");
+    ).toBe("a2a_send from 3c4d5e6f");
     expect(creatorLabel({ ...prSession(S_A, "A"), createdBy: "channel-setup" }, PR_AGENT)).toBe("channel setup");
   });
 });
@@ -77,7 +77,7 @@ describe("ui-component: CacheRows", () => {
       opts,
     );
     const a = screen.getByTestId("pr-cache-row-a");
-    expect(a.textContent).toBe("3f2a9c1e");
+    expect(a.textContent).toBe("2e3f4a5b");
     expect(a).toHaveAttribute("data-session-id", S_A);
     expect(a.parentElement).toHaveTextContent("repo A");
     expect(a.parentElement).toHaveTextContent("(3 PRs)");

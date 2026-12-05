@@ -34,11 +34,11 @@ describe("ui-component: ActivityStrip", () => {
     const m101 = row("m101");
     expect(m101).toHaveAttribute("data-kind", "send");
     expect(m101).toHaveAttribute("data-trace-id", TRACE(101));
-    expect(m101).toHaveTextContent("visualizer → pr-reviewer 3f2a9c1e");
+    expect(m101).toHaveTextContent("visualizer → pr-reviewer 2e3f4a5b");
     expect(m101).toHaveTextContent("PR #101 on repo A");
     expect(within(m101).getByTestId("activity-preview")).toHaveTextContent('{"repo":"A","pr":101');
     expect(row("r101")).toHaveAttribute("data-kind", "reply");
-    expect(row("r101")).toHaveTextContent("pr-reviewer 3f2a9c1e → reply to webhook handler");
+    expect(row("r101")).toHaveTextContent("pr-reviewer 2e3f4a5b → reply to webhook handler");
     expect(row("r101")).toHaveTextContent("in reply to m101");
     expect(row("m103")).toHaveTextContent("queued, retrying (2)");
   });
@@ -49,7 +49,7 @@ describe("ui-component: ActivityStrip", () => {
     expect(refused).toHaveAttribute("data-status", "refused");
     expect(within(refused).getByTestId("activity-loop-guard")).toHaveTextContent("Loop guard: depth 9 > max 8, not sent");
     expect(within(refused).getByTestId("activity-loop-guard")).toHaveAttribute("data-tone", "warning");
-    expect(refused).toHaveTextContent("echo-relay 8d4e2b6a → echo-relay (new session)");
+    expect(refused).toHaveTextContent("echo-relay 2b3c4d5e → echo-relay (new session)");
     const failed = row("m-failed");
     expect(within(failed).getByTestId("activity-failed")).toHaveTextContent("not delivered");
     expect(within(failed).getByTestId("activity-failed")).toHaveAttribute("data-tone", "danger");
@@ -111,7 +111,7 @@ describe("ui-component: ActivityStrip", () => {
     const detail = await within(row("r101")).findByTestId("activity-detail-text");
     expect(detail.textContent).toBe(text);
     const sender = within(row("r101")).getByTestId("activity-detail-sender");
-    expect(sender).toHaveTextContent("from kagent/pr-reviewer 3f2a9c1e · reply · message r101 · in reply to m101 · task task-101");
+    expect(sender).toHaveTextContent("from kagent/pr-reviewer 2e3f4a5b · reply · message r101 · in reply to m101 · task task-101");
     // A second click folds it away.
     fireEvent.click(within(row("r101")).getAllByRole("button")[0]);
     expect(within(row("r101")).queryByTestId("activity-detail")).toBeNull();

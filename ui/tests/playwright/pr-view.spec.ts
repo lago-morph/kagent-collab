@@ -6,6 +6,7 @@
 // order from one session, Forget sessions and a third session, the
 // inspector, a row's full text; plus dark and light screenshots.
 import { expect, test, type Page } from "@playwright/test";
+import { shortId } from "../../src/api/envelope";
 import type { DemoPrResponse, Edge } from "../../src/api/types";
 import { EPOCH, healthOk } from "../fixtures";
 import {
@@ -150,9 +151,9 @@ test.describe("ui-component: PR view", () => {
     // First click on A: a new session, the cache fills, the toast names the trace.
     await page.getByTestId("pr-new-pr-a").click();
     const cardA = page.getByTestId(`session-card-${S_A}`);
-    await expect(page.getByTestId("pr-cache-row-a")).toHaveText(S_A.slice(0, 8));
+    await expect(page.getByTestId("pr-cache-row-a")).toHaveText(shortId(S_A));
     await expect(cardA.getByTestId("session-state")).toHaveText("starting");
-    await expect(page.getByTestId("demo-toast").last()).toContainText(`Sent PR #101 to new session ${S_A.slice(0, 8)}`);
+    await expect(page.getByTestId("demo-toast").last()).toContainText(`Sent PR #101 to new session ${shortId(S_A)}`);
     await expect(page.getByTestId("demo-toast").last()).toHaveAttribute("data-trace-id", TRACE(101));
     proxy.start(S_A, "A", 101);
     await expect(cardA.getByTestId("session-state")).toHaveText("working");
@@ -160,7 +161,7 @@ test.describe("ui-component: PR view", () => {
 
     // Two more clicks while it works: they queue, the count goes up.
     await page.getByTestId("pr-new-pr-a").click();
-    await expect(page.getByTestId("demo-toast").last()).toContainText("Sent PR #102 to 3f2a9c1e, queued 1");
+    await expect(page.getByTestId("demo-toast").last()).toContainText("Sent PR #102 to 2e3f4a5b, queued 1");
     await page.getByTestId("pr-new-pr-a").click();
     await expect(page.getByTestId("demo-toast").last()).toContainText("queued 2");
     await expect(cardA.getByTestId("session-queue-count")).toHaveText("q 2");
@@ -193,7 +194,7 @@ test.describe("ui-component: PR view", () => {
 
     // Repo B: a second session in the next lane.
     await page.getByTestId("pr-new-pr-b").click();
-    await expect(page.getByTestId("pr-cache-row-b")).toHaveText(S_B.slice(0, 8));
+    await expect(page.getByTestId("pr-cache-row-b")).toHaveText(shortId(S_B));
     proxy.start(S_B, "B", 201);
     proxy.finish(S_B, "B", 201);
     await expect(page.getByTestId("review-item-b-201")).toBeVisible();
@@ -207,7 +208,7 @@ test.describe("ui-component: PR view", () => {
     await expect(page.getByTestId("pr-cache-row-b")).toHaveText("(none yet)");
     await expect(page.getByTestId("earlier-sessions-toggle")).toHaveText("earlier sessions (2)");
     await page.getByTestId("pr-new-pr-a").click();
-    await expect(page.getByTestId("pr-cache-row-a")).toHaveText(S_A2.slice(0, 8));
+    await expect(page.getByTestId("pr-cache-row-a")).toHaveText(shortId(S_A2));
     await expect(cards).toHaveCount(1);
     await expect(page.getByTestId(`session-card-${S_A2}`)).toBeVisible();
     await page.getByTestId("earlier-sessions-toggle").click();

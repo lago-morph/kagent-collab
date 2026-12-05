@@ -24,7 +24,7 @@ import (
 )
 
 // contract: mcp/collab_whoami. The principal from the fakecontroller,
-// short_id = the first 8 hex characters, the modes from config, no
+// short_id = the last 8 hex characters, the modes from config, no
 // writer_of; the text content equals structuredContent.
 func TestWhoami(t *testing.T) {
 	e := newEnv(t)
@@ -48,7 +48,7 @@ func TestWhoami(t *testing.T) {
 	want := mcp.WhoamiResult{
 		SessionID: id,
 		Agent:     mcp.WhoamiAgent{Namespace: ns, Name: "echo-a", UID: e.uidA, Labels: map[string]string{"team": "a"}},
-		ShortID:   strings.ReplaceAll(id, "-", "")[:8],
+		ShortID:   id[len(id)-8:],
 		Modes:     mcp.Modes{A2A: "open", Channel: "open", KV: "open", Object: "open"},
 	}
 	if who.SessionID != want.SessionID || who.ShortID != want.ShortID || who.Modes != want.Modes ||
@@ -56,8 +56,8 @@ func TestWhoami(t *testing.T) {
 		who.Agent.UID != want.Agent.UID || who.Agent.Labels["team"] != "a" || len(who.Agent.Labels) != 1 {
 		t.Fatalf("whoami = %+v\nwant %+v", who, want)
 	}
-	if who.ShortID != id[:8] {
-		t.Fatalf("short_id %s, want %s", who.ShortID, id[:8])
+	if who.ShortID != id[len(id)-8:] {
+		t.Fatalf("short_id %s, want %s", who.ShortID, id[len(id)-8:])
 	}
 
 	// An Agent without labels reports labels {}, not null.
@@ -69,8 +69,20 @@ func TestWhoami(t *testing.T) {
 }
 
 func TestShortID(t *testing.T) {
-	if got := mcp.ShortID("6f1c2a9e-1234-4abc-8def-0123456789ab"); got != "6f1c2a9e" {
+	if got := mcp.ShortID("6f1c2a9e-1234-4abc-8def-0123456789ab"); got != "456789ab" {
 		t.Fatalf("ShortID = %s", got)
+	}
+}
+
+// Two UUIDv7 session IDs created in the same minute share their first 8 hex
+// characters (the timestamp) but get different short_ids (kc-dtf.21).
+func TestShortIDUUIDv7SameMinute(t *testing.T) {
+	a, b := "01a243a6-1f20-7c3e-9a51-3b7e0c4d2f19", "01a243a6-9b04-7d81-b2c6-e85f17a90c63"
+	if a[:8] != b[:8] {
+		t.Fatalf("test IDs must share their first 8 hex characters")
+	}
+	if sa, sb := mcp.ShortID(a), mcp.ShortID(b); sa == sb || sa != "0c4d2f19" || sb != "17a90c63" {
+		t.Fatalf("ShortID(%s) = %s, ShortID(%s) = %s; want 0c4d2f19 and 17a90c63", a, sa, b, sb)
 	}
 }
 
