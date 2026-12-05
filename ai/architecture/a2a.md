@@ -44,16 +44,26 @@ It does **not** verify callers ([identity.md](identity.md)), decide access ([pol
 
 1. Every send the proxy makes sets `configuration.returnImmediately: true` and the header `A2A-Version: 1.0`. The response is the `Task`, in `TASK_STATE_SUBMITTED` (about 0.45 s, measured).
 2. The **task watcher** calls A2A `GetTask{id, historyLength: 1}` as the owner every `a2a.watch.pollInterval` (2 s), until the task has ended. This reads kagent's store only and never wakes the callee.
-3. When the task has ended, the proxy builds the reply's parts: its own caller envelope part first, then the task's result parts **verbatim** (`kagent.ResultParts`, in the order of core's `taskReply`): the parts of `status.message` (`ROLE_AGENT`), if any, then every part of every artifact, in order, with the same content, and no concatenation, trimming or other change. On the kagent harness a completed task has an empty `status.message`, so the reply is its artifact parts. If there are no parts at all, the reply carries only the envelope part. The client keeps each `data` part's content as the JSON it received (`json.RawMessage`), so a tool call's numbers and keys go out unchanged. "Every part" includes non-text parts: on both harnesses a turn that used a tool returns tool-call and tool-result `data` parts (measured in phase 0). They are forwarded verbatim and **unsanitized**, even when they contain claim URLs or KV values (owner decision, 2026-11-29).
+3. When the task has ended, the proxy builds the reply's parts: its own caller envelope part first, then the task's result parts **verbatim** (`kagent.ResultParts`, in the order of core's `taskReply`): the parts of `status.message` (`ROLE_AGENT`), if any, then every part of every artifact, in order, with the same content, and no concatenation, trimming or other change. On the kagent harness a completed task has an empty `status.message`, so the reply is its artifact parts. If there are no parts at all, the reply carries only the envelope part. The client keeps each `data` part's content as the JSON it received (`json.RawMessage`), so a tool call's numbers and keys go out unchanged. "Every part" includes non-text parts: on both harnesses a turn that used a tool returns tool-call and tool-result `data` parts (measured in phase 0). They are forwarded verbatim and **unsanitized**, even when they contain claim URLs or KV values (owner decision, 2026-11-29), with one change of part type on delivery (see [Reply delivery form](#reply-delivery-form)).
 4. It enqueues the reply into the **caller's** session queue as `kind=reply`, with `in_reply_to` = the `message_id` of the message the task answered. If the caller is busy, the reply waits in its queue like any other message.
 
 Rules:
-- **The proxy never alters the callee's output** (owner rule, confirmed 2026-11-29: never alter results from LLM calls). The envelope part in front is the only addition. A reply of N parts is delivered as N+1 parts: the envelope, then the N unchanged.
+- **The proxy never alters the callee's output** (owner rule, confirmed 2026-11-29: never alter results from LLM calls). The envelope part in front is the only addition. A reply of N parts is delivered as N+1 parts: the envelope, then the N with the same content, in the same order. The only exception is the part type of `data` parts on delivery ([Reply delivery form](#reply-delivery-form)).
 - Only `kind=send` and `kind=channel` messages earn a reply. A reply never earns a reply, so conversations can't bounce back and forth.
 - A channel delivery's reply goes to the writer session, with `in_reply_to` = the publish's `message_id` ([channels.md](channels.md)).
 - If the caller is **external** (a demo control or an agentgateway client), there is no caller session. The reply is recorded in the proxy and reported to the live view, and that is what the visualizer shows. In scenario A, the PR review in the reviews box is `pr-reviewer`'s automatic reply.
 - A caller that sent to several agents matches each reply by `in_reply_to`. `a2a_send` returns the `message_id` it will see there.
 - A specialist that doesn't handle a message replies "not processing this message". It is delivered like any reply, and the responder's prompt ignores it. The proxy has no special case for it ([agents-and-harness.md](agents-and-harness.md)).
+
+### Reply delivery form
+
+Owner decision 2026-12-05 (beads `kc-dtf.20`, `kc-dtf.22`). The caller's kagent runtime turns a `data` part that carries kagent's part-type metadata (`kagent.dev/a2a/part-type`, v1.0.1 `go/api/a2a/metadata.go` `PartTypeMetadataKey`) into a GenAI `FunctionCall` or `FunctionResponse` in the caller's own user message (`go/adk/pkg/a2a/converter.go` `a2aPartConverter`, `convertDataPartToGenAI`), and drops a `data` part without it. A callee's tool-call and tool-result parts delivered as they are would make the caller's turn fail with "no function call event found for function responses ids" (seen on every `echo-relay` reply turn by T8). So when the proxy delivers a `kind=reply` message into the caller's session (`Outgoing`):
+
+- each `data` part goes out as a `text` part whose text is the part's `data` JSON **exactly as kagent returned it**: the bytes of the part's `data` value in the `GetTask` response, which the kagent client keeps as `json.RawMessage`. For a kagent tool call that is `{"id":…,"name":…,"args":{…}}`, for a tool result `{"id":…,"name":…,"response":{…}}`, so the caller's model can tell a call from a result by the text alone;
+- the part keeps its metadata (kagent's part-type key, `function_call` or `function_response`), media type and filename. Only the A2A part type changes, from `data` to `text`; the runtime reads a text part as text whatever its metadata;
+- text parts, file parts and the envelope part go out unchanged.
+
+This applies to delivery only. The proxy's own record of the reply (`MessageRecord.Parts`, `GET /ui/api/messages/{id}`), an external caller's recorded reply and `OnExternalReply`, and the live view keep the original `data` parts. An external-entry send's `data` parts are forwarded as `data` parts, unchanged.
 
 ### Reply parts and display
 
@@ -141,7 +151,7 @@ type Message struct {
     From        Endpoint      // sender Agent and session; External for the entry
     To          Endpoint      // target Agent and session
     Body        string        // send, channel: text after the envelope line
-    Parts       []*a2a.Part   // kind=reply: the callee's parts; an external-entry send that is not one plain text part: the request's parts (Body empty). Verbatim, after the envelope part
+    Parts       []*a2a.Part   // kind=reply: the callee's parts; an external-entry send that is not one plain text part: the request's parts (Body empty). Verbatim, after the envelope part; a reply delivers its data parts as text (Reply delivery form)
     InReplyTo   uuid.UUID     // kind=reply: the message this answers (the publish ID for channel replies)
     TaskID      string        // kind=reply: the callee's task
     ReplyTo     Endpoint      // where the reply goes: the sender, or the channel writer; none on a reply
@@ -155,7 +165,7 @@ func (f *Forwarder) Enqueue(ctx context.Context, m Message) (position int, err e
 
 `Enqueue` checks `Message.Validate`, starts `a2a.enqueue` and stores its span context in `TraceParent`, records the message and its `queued` edge, and returns the position (see [Per-session inbound queue](#per-session-inbound-queue)). The caller records the target session's provenance first. Every attempt sends `Outgoing(m)`; the queue is in `queue.go` and `deliver.go`, the forwarder in `forwarder.go`.
 
-Built in phase 1 (A2A) in `internal/a2a`: `message.go` (`Message`, `Endpoint`, `External`, `ChannelRef`, `Message.Validate`, `Message.MessageID`, `NewReply`), `envelope.go` (`Envelope`, `EnvelopeMetadata`, `Outgoing`, the A2A message every attempt sends), `provenance.go` and `loopguard.go`. A channel delivery has its own `ID`, and its `message_id` (the envelope's `message=`, its reply's `in_reply_to`) is `Channel.PublishID` ([channels.md](channels.md)). `NewReply` builds the automatic reply to a `send` or `channel` message from the callee's `kagent.ResultParts`, keeping the parts as they are; for an external-entry send its `To` is `External`, and the reply is recorded instead of enqueued. The task watcher (`watcher.go`) calls it at the end of every turn the forwarder started (`reply.go`): a session caller gets the reply through `Enqueue`, inside the callee's `a2a.watch`; an external caller's reply is recorded and handed to the `Forwarder.OnExternalReply` hooks. The forwarder is also `mcp.TurnContexts` (`Forwarder.RunningTurn`), and `metrics.go` holds `collab.queue.depth` and `collab.a2a.deliveries`.
+Built in phase 1 (A2A) in `internal/a2a`: `message.go` (`Message`, `Endpoint`, `External`, `ChannelRef`, `Message.Validate`, `Message.MessageID`, `NewReply`), `envelope.go` (`Envelope`, `EnvelopeMetadata`, `Outgoing`, the A2A message every attempt sends, with a reply's data parts as text by `DeliveredPart`; `RecordedParts`, the parts the record keeps), `provenance.go` and `loopguard.go`. A channel delivery has its own `ID`, and its `message_id` (the envelope's `message=`, its reply's `in_reply_to`) is `Channel.PublishID` ([channels.md](channels.md)). `NewReply` builds the automatic reply to a `send` or `channel` message from the callee's `kagent.ResultParts`, keeping the parts as they are; for an external-entry send its `To` is `External`, and the reply is recorded instead of enqueued. The task watcher (`watcher.go`) calls it at the end of every turn the forwarder started (`reply.go`): a session caller gets the reply through `Enqueue`, inside the callee's `a2a.watch`; an external caller's reply is recorded and handed to the `Forwarder.OnExternalReply` hooks. The forwarder is also `mcp.TurnContexts` (`Forwarder.RunningTurn`), and `metrics.go` holds `collab.queue.depth` and `collab.a2a.deliveries`.
 
 The forwarder keeps every message it has handled (body included) in memory, newest 2,000. That record is the only source of message text for the visualizer ([ui.md](ui.md)).
 
@@ -173,7 +183,7 @@ The proxy prefixes every message it delivers with one line. On `send` and `chann
 - `message=` is this message's `message_id`.
 - `channel=` appears only on `kind=channel`. The body is then the payload as compact JSON on one line.
 - `in_reply_to=` and `task=` appear only on `kind=reply`.
-- On a `reply`, and on an external-entry `send` whose request was not exactly one plain text part ([External entry](#external-entry-post-agentsnamespacename-proxy-port-8090)), the envelope line is a text part of its own, followed by the callee's or the request's parts, unchanged ([How replies work](#how-replies-work)).
+- On a `reply`, and on an external-entry `send` whose request was not exactly one plain text part ([External entry](#external-entry-post-agentsnamespacename-proxy-port-8090)), the envelope line is a text part of its own, followed by the callee's or the request's parts, unchanged ([How replies work](#how-replies-work)), except that a reply delivers its `data` parts as `text` parts ([Reply delivery form](#reply-delivery-form)).
 - The envelope is plain text in the A2A message's first text part. The same fields also go in the A2A message `metadata`, with the line's values, for the optional kagent UI extension: `collab.agent` (agent=), `collab.session_id` (session=), `collab.message_kind` (kind=), `collab.message_id` (message=), `collab.channel` (channel=), `collab.in_reply_to` (in_reply_to=) and `collab.task_id` (task=).
 - The proxy never alters model-written content. A `send` or `channel` body, and every reply part, is forwarded exactly as written, even if it already starts with a `[collab]` line. The proxy only adds its own envelope part in front. Spoofed envelope lines are a known, accepted gap (not a secure demo).
 
@@ -328,7 +338,7 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - 25 items: no drop, and a warning at 21.
 
 `a2a/reply`
-- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with an empty `status.message`): the caller gets one `kind=reply` whose parts are the envelope part followed by the fake's artifact parts, byte for byte and in the same order and number (none joined, trimmed or filtered), `in_reply_to` = the send's `message_id`, and `task=` the task ID. Run it for three artifact shapes, because the verbatim rule must hold for any shape:
+- A `send` whose callee completes (the fake goes `TASK_STATE_SUBMITTED` → `TASK_STATE_COMPLETED` with an empty `status.message`): the caller gets one `kind=reply` whose parts are the envelope part followed by the fake's artifact parts, in the same order and number (none joined, trimmed or filtered): text parts byte for byte, each `data` part as a `text` part whose text is the `data` JSON byte for byte, with the same metadata ([Reply delivery form](#reply-delivery-form)); `in_reply_to` = the send's `message_id`, and `task=` the task ID. The proxy's record of the reply holds the fake's parts byte for byte, `data` parts still `data`, and the visualizer's text is the text parts only. Run it for three artifact shapes, because the verbatim rule must hold for any shape:
   - one artifact of one text part (a kagent-harness text-only turn);
   - three artifacts in the kagent-harness tool-call shape: [text + `data` `function_call`], [`data` `function_response`], [text];
   - one artifact whose answer is split across several text parts (the Claude-harness shape).
@@ -337,7 +347,7 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - The callee ends `failed`: the reply carries whatever parts the task has, verbatim, or only the envelope part.
 - A reply never earns a reply: after the caller's reply-triggered turn ends, nothing goes back to the callee. Total messages: two.
 - The caller is busy when the reply is ready: the reply waits in the caller's queue and is delivered after its turn.
-- An external-entry send: the reply is recorded in the proxy and reported to the sink against the `message_id`; nothing is sent to any session.
+- An external-entry send: the reply is recorded in the proxy and reported to the sink against the `message_id`, with the task's `data` parts as `data` parts; nothing is sent to any session.
 
 `a2a/loop-guard`
 - A chain A→B→C… stops at `maxDepth` + 1 with `quota_exceeded`, `details.limit = max_depth`.
@@ -363,6 +373,6 @@ Run against a **fake controller**: an `httptest` A2A JSON-RPC server at `/agents
 - The reply's `a2a.enqueue` is a child of the callee's `a2a.watch`. All of it is one trace ID.
 
 `a2a/envelope`
-- The first line matches the documented grammar for all three kinds, with `channel=`, `in_reply_to=` and `task=` only where specified. A `send` body or reply part that starts with `[collab]` is forwarded unchanged, after the proxy's own envelope part. The metadata `collab.*` matches the line.
+- The first line matches the documented grammar for all three kinds, with `channel=`, `in_reply_to=` and `task=` only where specified. A `send` body or reply part that starts with `[collab]` is forwarded unchanged, after the proxy's own envelope part. A reply's `data` part goes out as a `text` part holding its `data` JSON byte for byte (spaces and number forms too) with its metadata, while the callee's part and the recorded parts stay `data`; an external-entry send's `data` part goes out as a `data` part. The metadata `collab.*` matches the line.
 
 End-to-end acceptance for these contracts (real Haiku) is in phase 1 (A2A) of [test-strategy.md](test-strategy.md).

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,80 @@ func textPart(t *testing.T, s string) json.RawMessage {
 	return b
 }
 
+// rawPart is one part as the controller's GetTask JSON has it.
+type rawPart struct {
+	Data      json.RawMessage `json:"data"`
+	Filename  string          `json:"filename"`
+	MediaType string          `json:"mediaType"`
+	Metadata  map[string]any  `json:"metadata"`
+}
+
+// deliveredPart is how a reply delivers the controller's part raw into the
+// caller's session: a data part as a text part whose text is the data JSON
+// byte for byte, with the rest of the part kept; any other part unchanged.
+func deliveredPart(t *testing.T, raw json.RawMessage) json.RawMessage {
+	t.Helper()
+	var p rawPart
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Data == nil {
+		return raw
+	}
+	b, err := json.Marshal(&a2ago.Part{Content: a2ago.Text(string(p.Data)), Filename: p.Filename, MediaType: p.MediaType, Metadata: p.Metadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// assertDeliveredPart checks one delivered reply part against the
+// controller's part had: a text part stays byte for byte the same; a data
+// part arrives as a text part whose text is exactly the bytes of the
+// controller's "data" value, with the same metadata (kagent's part type).
+func assertDeliveredPart(t *testing.T, i int, sent, had json.RawMessage) {
+	t.Helper()
+	if !bytes.Equal(sent, deliveredPart(t, had)) {
+		t.Fatalf("part %d:\n sent %s\n  had %s", i, sent, had)
+	}
+	var h rawPart
+	if err := json.Unmarshal(had, &h); err != nil {
+		t.Fatal(err)
+	}
+	if h.Data == nil {
+		return
+	}
+	var s struct {
+		Text     *string        `json:"text"`
+		Data     any            `json:"data"`
+		Metadata map[string]any `json:"metadata"`
+	}
+	if err := json.Unmarshal(sent, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Text == nil || s.Data != nil || *s.Text != string(h.Data) {
+		t.Fatalf("part %d: sent %s, want a text part holding %s exactly", i, sent, h.Data)
+	}
+	if !reflect.DeepEqual(s.Metadata, h.Metadata) {
+		t.Fatalf("part %d: metadata %v, want %v", i, s.Metadata, h.Metadata)
+	}
+}
+
+// assertRecordedParts checks a reply's record: the envelope part, then the
+// controller's parts byte for byte, data parts still data parts.
+func assertRecordedParts(t *testing.T, rec a2a.MessageRecord, envelope string, had []json.RawMessage) {
+	t.Helper()
+	if len(rec.Parts) != len(had)+1 || rec.Parts[0].Text() != envelope {
+		t.Fatalf("reply record has %d parts, want the envelope and %d", len(rec.Parts), len(had))
+	}
+	for i, w := range had {
+		b, _ := json.Marshal(rec.Parts[i+1])
+		if !bytes.Equal(b, w) {
+			t.Fatalf("recorded part %d:\n got %s\n had %s", i+1, b, w)
+		}
+	}
+}
+
 // callerSend is a kind=send from session `from` of echo-a to session `to`
 // of agent, during a turn at hop 1 under root `from`.
 func callerSend(from, agent, to, body string) a2a.Message {
@@ -100,8 +175,10 @@ func (e *qenv) taskOf(id string) string {
 
 // assertReplyWire checks one delivered reply: to the caller's session, the
 // envelope part (with in_reply_to and task, and the same metadata), then
-// the callee task's result parts byte for byte, in the same order and
-// number, as the controller's own GetTask JSON has them.
+// the callee task's result parts in the same order and number, as the
+// controller's own GetTask JSON has them: text parts byte for byte, data
+// parts as text parts holding their data JSON byte for byte
+// (assertDeliveredPart).
 func (e *qenv) assertReplyWire(w wireMessage, send a2a.Message, callee, taskID string) {
 	e.t.Helper()
 	want := rawTaskParts(e.t, e.fake, callee, taskID)
@@ -119,9 +196,7 @@ func (e *qenv) assertReplyWire(w wireMessage, send a2a.Message, callee, taskID s
 		e.t.Fatalf("part 0 = %s, want the envelope %q", w.Parts[0], a2a.Envelope(reply))
 	}
 	for i, p := range want {
-		if !bytes.Equal(w.Parts[i+1], p) {
-			e.t.Fatalf("part %d:\n sent %s\n  had %s", i+1, w.Parts[i+1], p)
-		}
+		assertDeliveredPart(e.t, i+1, w.Parts[i+1], p)
 	}
 	for k, v := range a2a.EnvelopeMetadata(reply) {
 		if w.Metadata[k] != v {
@@ -177,6 +252,26 @@ func TestReplyParts(t *testing.T) {
 			rec, ok := e.fwd.Records().Message(replyID)
 			if !ok || rec.Kind != "reply" || rec.InReplyTo != send.ID.String() || rec.SessionID != caller {
 				t.Fatalf("reply record %+v", rec)
+			}
+			// The proxy's record keeps the task's parts as they are: data
+			// parts stay data parts.
+			envelope := a2a.Envelope(a2a.Message{
+				ID: uuid.MustParse(replyID), Kind: a2a.KindReply, From: send.To, To: send.From,
+				InReplyTo: send.ID, TaskID: taskID,
+			})
+			assertRecordedParts(t, rec, envelope, rawTaskParts(t, e.fake, "echo-b", taskID))
+			if name == "kagent-harness tool call" {
+				// The visualizer's text comes from the original parts: the
+				// text parts only, not the tool parts' JSON.
+				var text string
+				for _, m := range sinkOf[liveview.Message](e.sink, "message") {
+					if m.ID == replyID {
+						text = m.Text
+					}
+				}
+				if text != envelope+"\n\nLet me check. You are echo-b." {
+					t.Fatalf("reply text %q", text)
+				}
 			}
 			ed := e.waitEdge(replyID, liveview.StatusDelivered)
 			if ed.Kind != liveview.KindReply || ed.InReplyTo != send.ID.String() || ed.TaskID != taskID ||
@@ -373,10 +468,10 @@ func TestReplyExternal(t *testing.T) {
 		t.Fatalf("send record ReplyID %q trace %s, want %s in trace %s", rec.ReplyID, rec.TraceID, replyID, r.TraceID)
 	}
 	rec, ok := e.fwd.Records().Message(replyID)
-	if !ok || rec.InReplyTo != send.ID.String() || rec.SessionID != "" || len(rec.Parts) != len(want)+1 ||
-		rec.Parts[0].Text() != a2a.Envelope(r.Reply) {
+	if !ok || rec.InReplyTo != send.ID.String() || rec.SessionID != "" {
 		t.Fatalf("reply record %+v", rec)
 	}
+	assertRecordedParts(t, rec, a2a.Envelope(r.Reply), want)
 	ed, _ := e.lastEdge(replyID)
 	if ed.Kind != liveview.KindReply || ed.Status != liveview.StatusDelivered || ed.DeliveredAt == nil ||
 		ed.From.Session != callee || ed.To.Actor != liveview.ActorVisualizer || ed.InReplyTo != send.ID.String() || ed.TaskID != taskID {

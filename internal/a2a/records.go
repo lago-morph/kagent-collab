@@ -16,9 +16,11 @@ const MaxMessages = 2000
 
 // MessageRecord is one message the forwarder handled: a send, a channel
 // delivery or an automatic reply (an external caller's reply too, which is
-// recorded but never delivered). Parts and Result are the parts as
-// sent and as read from GetTask, never joined, trimmed or rewritten; callers
-// get the record's own slices and must not change them.
+// recorded but never delivered). Parts (RecordedParts) and Result are the
+// parts as the message carries them and as read from GetTask, never joined,
+// trimmed or rewritten: a reply's data parts stay data parts here, though
+// Outgoing delivers them as text. Callers get the record's own slices and
+// must not change them.
 type MessageRecord struct {
 	ID        string // collab message_id = the A2A messageId sent to kagent
 	Kind      string // liveview.Kind*

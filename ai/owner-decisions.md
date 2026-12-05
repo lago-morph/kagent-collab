@@ -70,8 +70,9 @@ API group `collab.kagent.dev/v1alpha1`. kagent naming convention: plain PascalCa
 
 ## A2A between sessions
 
-- **Replies include everything, verbatim, unsanitized** (owner, 2026-11-29). The automatic reply carries every part of the callee's result as kagent returned it, including tool-call and tool-result data parts (which may contain claim URLs or KV values). No filtering or sanitizing.
+- **Replies include everything, verbatim, unsanitized** (owner, 2026-11-29). The automatic reply carries every part of the callee's result as kagent returned it, including tool-call and tool-result data parts (which may contain claim URLs or KV values). No filtering or sanitizing. (The part type of those data parts changes on delivery: see the 2026-12-05 decision below.)
 - **Never alter results from LLM calls.** The proxy forwards model-written content (send bodies, channel payloads, reply parts) verbatim: the same parts, order and content. The only addition is its own envelope part in front. Display layers may concatenate text for display only.
+- **Tool calls and tool results in a reply are delivered as text** (owner, 2026-12-05, beads `kc-dtf.20` and `kc-dtf.22`, question 1, option 1). The one exception to the rule above, and only to the A2A part type. When the proxy delivers an automatic reply into the caller's session, each `data` part (on the kagent harness, a tool call `function_call` or tool result `function_response`) goes out as a `text` part whose text is the part's `data` JSON exactly as kagent returned it, byte for byte. The part's metadata (kagent's part-type key), media type and filename are kept; text parts and the envelope part are unchanged. Reason: the caller's kagent runtime (v1.0.1 `go/adk/pkg/a2a/converter.go`) reads typed data parts in a user message as the caller's own function calls and responses, and the turn fails with "no function call event found for function responses ids". The proxy's own record of the reply and the visualizer keep the original data parts.
 
 - **Addressing uses kagent semantics, not SPIFFE:**
   - `agent` (namespace/name) is always required.
