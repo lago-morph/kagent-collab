@@ -268,7 +268,7 @@ preloaded() {
       | ((.status.containerStatuses // []) + (.status.initContainerStatuses // []))[]
       | "\($img[.name] | sub("^docker.io/(library/)?"; "")) \(.imageID)"' | sort -u)
   (( ${#bad[@]} == 0 )) || { echo "${bad[*]}"; return 1; }
-  echo "$n third-party image(s) running, all preloaded at their pinned digests"
+  echo "$n third-party image reference(s) running, all on preload-images.txt at their pinned digests"
 }
 check preloaded-images "" preloaded
 
