@@ -261,7 +261,12 @@ preloaded() {
     if [[ -z $want ]]; then bad+=("$img is not on preload-images.txt"); continue; fi
     [[ $id == *"@${want#*@}" ]] || { bad+=("$img runs $id, preload pins ${want#*@}"); continue; }
     n=$((n + 1))
-  done < <(k get pods -A -o json | jq -r '.items[].status | (.containerStatuses // []) + (.initContainerStatuses // []) | .[] | "\(.image | sub("^docker.io/(library/)?"; "")) \(.imageID)"' | sort -u)
+  # The image as the pod spec names it (status.image can be a bare image ID),
+  # with the imageID of the container of the same name.
+  done < <(k get pods -A -o json | jq -r '.items[]
+      | ([(.spec.containers + (.spec.initContainers // []))[] | {key: .name, value: .image}] | from_entries) as $img
+      | ((.status.containerStatuses // []) + (.status.initContainerStatuses // []))[]
+      | "\($img[.name] | sub("^docker.io/(library/)?"; "")) \(.imageID)"' | sort -u)
   (( ${#bad[@]} == 0 )) || { echo "${bad[*]}"; return 1; }
   echo "$n third-party image(s) running, all preloaded at their pinned digests"
 }
