@@ -6,6 +6,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseEventId } from "./client";
+import { shortId } from "./envelope";
 import {
   EVENT_GUARDS,
   EVENT_TYPES,
@@ -97,7 +98,7 @@ describe("contract: ui/types", () => {
 
   it("demo-pr.json gives the toast's 'queued n' from queuePosition", () => {
     const r = read("demo-pr.json") as DemoPrResponse;
-    expect(sentText(r)).toBe(`Sent PR #${r.pr} to ${r.sessionId.slice(0, 8)}, queued ${r.queuePosition}`);
+    expect(sentText(r)).toBe(`Sent PR #${r.pr} to ${shortId(r.sessionId)}, queued ${r.queuePosition}`);
   });
 
   it("the snapshot's refused edge carries the loop-guard fields the row text needs", () => {

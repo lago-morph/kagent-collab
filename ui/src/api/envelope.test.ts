@@ -2,7 +2,7 @@
 // nothing else in the text changes. Also the loop-guard row text.
 import { describe, expect, it } from "vitest";
 import { loopGuardText } from "../components/labels";
-import { parseEnvelope, splitEnvelope } from "./envelope";
+import { parseEnvelope, shortId, splitEnvelope } from "./envelope";
 
 describe("unit: ui/envelope", () => {
   it("parses a send, a reply and a channel delivery line", () => {
@@ -43,5 +43,17 @@ describe("unit: ui/envelope", () => {
     expect(loopGuardText({ limit: "max_fanout_per_root", value: 65, max: 64, rootId: "r" })).toBe(
       "Loop guard: 65 sessions under one root > max 64, not sent",
     );
+  });
+
+  it("shortId is the last 8 hex characters of the session UUID", () => {
+    expect(shortId("6f1c2a9e-1234-4abc-8def-0123456789ab")).toBe("456789ab");
+  });
+
+  it("two UUIDv7 sessions created in the same minute get different short IDs (kc-dtf.21)", () => {
+    const a = "01a243a6-1f20-7c3e-9a51-3b7e0c4d2f19";
+    const b = "01a243a6-9b04-7d81-b2c6-e85f17a90c63";
+    expect(a.slice(0, 8)).toBe(b.slice(0, 8));
+    expect(shortId(a)).toBe("0c4d2f19");
+    expect(shortId(b)).toBe("17a90c63");
   });
 });

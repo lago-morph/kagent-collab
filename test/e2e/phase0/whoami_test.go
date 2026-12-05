@@ -116,7 +116,8 @@ func checkWhoami(t *testing.T, c *e2ekit.Case, run *whoamiRun) {
 	if res["session_id"] != sid || agent["namespace"] != "kagent" || agent["name"] != "echo-a" || agent["uid"] != uid {
 		t.Fatalf("collab_whoami result = %v, want session %s, kagent/echo-a, uid %s", res, sid, uid)
 	}
-	if res["short_id"] != strings.ReplaceAll(sid, "-", "")[:8] && res["short_id"] != sid[:8] {
+	// short_id is the last 8 hex characters of the session UUID (kc-dtf.21).
+	if res["short_id"] != sid[len(sid)-8:] {
 		t.Fatalf("collab_whoami short_id = %v for session %s", res["short_id"], sid)
 	}
 

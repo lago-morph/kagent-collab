@@ -52,7 +52,7 @@ Phases 4 and 6 are always fully built and tested. Only showing a denial on scree
 | Principal | The resolved caller: session ID, actor UID, Agent `{namespace, name, uid, labels}`, runtime revision |
 | owner identity | The user the proxy acts as on controller calls, the same as the kagent UI's. The proxy sends the shared trusted-proxy JWT from Secret `kagent-collab-identity` (`iss: kagent-collab-demo`, `sub: admin@kagent.dev`). There is no insecure mode |
 | owner lookup shim | `ListSessions{all_creators, agent}` matched on session ID. The only shim |
-| `short_id` | First 8 hex characters of a session UUID. KV key prefix in scenario A |
+| `short_id` | Last 8 hex characters of a session UUID (random in UUIDv7; the first 8 are a timestamp that sessions created close together share). Shown wherever the visualizer shows a session's short ID, and the KV key prefix in scenario A |
 
 ## A2A and channels
 

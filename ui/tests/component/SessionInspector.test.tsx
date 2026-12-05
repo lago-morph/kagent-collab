@@ -43,7 +43,7 @@ describe("ui-component: SessionInspector", () => {
     expect(items[0]).toHaveTextContent('visualizer');
     expect(items[0]).toHaveTextContent('{"repo":"A","pr":102');
     expect(items[0]).toHaveTextContent("retrying (2)");
-    expect(items[1]).toHaveTextContent("echo-b 8d4e2b6a");
+    expect(items[1]).toHaveTextContent("echo-b 2b3c4d5e");
     const turns = within(insp).getAllByTestId("inspector-turn");
     expect(turns).toHaveLength(2); // newest first: #102 running, #101 completed
     expect(turns[0]).toHaveTextContent("running");

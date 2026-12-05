@@ -93,7 +93,7 @@ describe("ui-component: PrView", () => {
       .map((el) => el.getAttribute("data-testid"));
     expect(ids).toEqual([`session-card-${S_A}`, `session-card-${S_B}`]);
     // Cache rows: exactly the short ID; the PR count beside it.
-    expect(screen.getByTestId("pr-cache-row-a")).toHaveTextContent(/^3f2a9c1e$/);
+    expect(screen.getByTestId("pr-cache-row-a")).toHaveTextContent(/^2e3f4a5b$/);
     expect(screen.getByTestId("pr-cache-row-a").parentElement).toHaveTextContent("(3 PRs)");
   });
 
@@ -115,7 +115,7 @@ describe("ui-component: PrView", () => {
     ]);
     const card = await screen.findByTestId(`session-card-${S_A}`);
     expect(card).toHaveAttribute("data-state", "starting");
-    expect(screen.getByTestId("pr-cache-row-a")).toHaveTextContent(/^3f2a9c1e$/);
+    expect(screen.getByTestId("pr-cache-row-a")).toHaveTextContent(/^2e3f4a5b$/);
     seq = emit(seq, [
       ev("edge", prSend(S_A, "A", 101, { status: "delivered" })),
       ev("session", prSession(S_A, "A", { state: "working" })),

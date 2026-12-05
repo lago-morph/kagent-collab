@@ -40,9 +40,9 @@ describe("ui-component: DemoControls", () => {
     );
     await open();
     fireEvent.click(await screen.findByTestId("pr-new-pr-a"));
-    expect(await screen.findByText(/Sent PR #101 to new session 3f2a9c1e/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sent PR #101 to new session 2e3f4a5b/)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("pr-new-pr-b"));
-    expect(await screen.findByText(/Sent PR #201 to 3f2a9c1e, queued 2/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sent PR #201 to 2e3f4a5b, queued 2/)).toBeInTheDocument();
     expect(bodies).toEqual([{ repo: "A" }, { repo: "B" }]);
     const toasts = screen.getAllByTestId("demo-toast");
     expect(toasts.map((t) => t.getAttribute("data-trace-id"))).toEqual([TRACE(101), TRACE(201)]);
@@ -63,7 +63,7 @@ describe("ui-component: DemoControls", () => {
     expect(a.className).toMatch(/ant-btn-loading/);
     expect(screen.getByTestId("pr-new-pr-b")).toBeEnabled();
     await waitFor(() => expect(a).toBeEnabled(), { timeout: 2000 });
-    expect(await screen.findByText(/Sent PR #102 to 3f2a9c1e/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sent PR #102 to 2e3f4a5b/)).toBeInTheDocument();
   });
 
   it("posts {scenario: 'pr'} for Forget sessions", async () => {

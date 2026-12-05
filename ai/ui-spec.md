@@ -72,7 +72,7 @@ This file covers what the viewer sees and what each control does. The backend co
 +-------------------------------------------------------------------------------------------+
 ```
 
-- The **sessions panel** is one Agent group (the PR scenario has one Agent, `pr-reviewer`). Each session is a card with its short ID (first 8 characters of the UUID, as kagent shows IDs), its readable name, state, queue count, the PR it is handling, the PRs queued behind it, and its loaded-object boxes.
+- The **sessions panel** is one Agent group (the PR scenario has one Agent, `pr-reviewer`). Each session is a card with its short ID (`short_id`, the last 8 hex characters of the UUID; see the glossary), its readable name, state, queue count, the PR it is handling, the PRs queued behind it, and its loaded-object boxes.
 - The **reviews box** is an antd `List` that auto-scrolls to the newest entry unless the viewer has scrolled up; a "Jump to latest" chip appears then.
 - The **activity strip** is the same component on every view (section 4.6).
 

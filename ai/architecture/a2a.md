@@ -262,7 +262,7 @@ It exists only to cap spend. All values come from config, read once when the pro
 
 `CreateSession.name` makes proxy-created sessions readable in the kagent sidebar:
 - callee: `collab: <caller-agent> → <agent> <first 8 chars of message_id>`, with Agent names without their namespace (`collab: echo-a → echo-b 1a2b3c4d`);
-- external: `<agent>-<short_id>`, as built in phase 0 (foundations); the demo controls pass their own readable name (`pr-<repo>-<first 8 of the actionId>` for PR sessions, [ui.md](ui.md));
+- external: `<agent>-<first 8 chars of message_id>`, as built in phase 0 (foundations) (message IDs are random UUIDv4, so the first 8 are fine here; this is not the session's `short_id`); the demo controls pass their own readable name (`pr-<repo>-<first 8 of the actionId>` for PR sessions, [ui.md](ui.md));
 - channels: see [channels.md](channels.md).
 
 Names are not unique in kagent and never used as keys.

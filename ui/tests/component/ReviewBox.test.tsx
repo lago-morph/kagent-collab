@@ -34,7 +34,7 @@ describe("ui-component: ReviewBox", () => {
     const first = items[0];
     expect(first).toHaveTextContent("repo A");
     expect(first).toHaveTextContent("PR #101");
-    expect(within(first).getByTestId("review-session")).toHaveTextContent("3f2a9c1e");
+    expect(within(first).getByTestId("review-session")).toHaveTextContent("2e3f4a5b");
     expect(within(first).getByTestId("review-text")).toHaveTextContent("Reviewed PR #101 in repo A.");
     expect(within(first).getByTestId("trace-link").getAttribute("href")).toContain(`${GRAFANA}/explore?left=`);
   });

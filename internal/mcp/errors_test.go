@@ -50,7 +50,7 @@ func TestHTTPStatus(t *testing.T) {
 
 func TestShortIDUnit(t *testing.T) {
 	for in, want := range map[string]string{
-		"6f1c2a9e-1234-4abc-8def-0123456789ab": "6f1c2a9e",
+		"6f1c2a9e-1234-4abc-8def-0123456789ab": "456789ab",
 		"abc":                                  "abc",
 	} {
 		if got := ShortID(in); got != want {
