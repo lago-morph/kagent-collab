@@ -79,7 +79,7 @@ if (( with_kube )); then
   : "${KUBECONFIG_FILE:?--kube: KUBECONFIG_FILE is not set}"
   [[ -r $KUBECONFIG_FILE ]] || die "--kube: cannot read $KUBECONFIG_FILE"
   args+=(-v "$KUBECONFIG_FILE:/kube/config:ro" -e KUBECONFIG=/kube/config)
-  for v in E2E_PHASE E2E_CLUSTER E2E_PROXY_URL E2E_EDGE_URL; do
+  for v in E2E_PHASE E2E_CLUSTER E2E_PROXY_URL E2E_EDGE_URL E2E_SPEND_SINCE E2E_SPEND_UNTIL E2E_SPEND_LABEL; do
     [[ -n ${!v:-} ]] && args+=(-e "$v=${!v}")
   done
 fi

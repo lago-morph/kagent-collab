@@ -6,8 +6,11 @@
 # the cluster's own kubeconfig read-only). While the tests run it samples the
 # kind node's memory (docker stats) and prints the idle and peak figures.
 #
-#   E2E_PHASES="0"   phases to run (make acceptance passes 0..n); default PHASE
+#   E2E_PHASES="1"   phases to run; default every phase 0..PHASE (phases are cumulative)
 #   E2E_RUN=regex    passed to go test -run (default: every test)
+#
+# After the run it prints the run's model spend (hack/spend.sh) and writes
+# test/e2e/out/spend-<label>.json.
 #
 # The API key and the owner token are never printed: the key is only checked
 # for presence, and the tests read the token from the cluster into memory.
@@ -46,13 +49,14 @@ trap 'kill $sampler 2>/dev/null; rm -f "$samples"' EXIT
 log "node $NODE memory before the run (no turns running): ${idle} GiB"
 
 # --- the tests, serially
-phases=${E2E_PHASES:-$PHASE}
+phases=${E2E_PHASES:-$(seq -s " " 0 "$PHASE")}
 pkgs=()
 for p in $phases; do pkgs+=("./test/e2e/phase$p/..."); done
 run=()
 [[ -n ${E2E_RUN:-} ]] && run=(-run "$E2E_RUN")
 mkdir -p "$ROOT/test/e2e/out"
 start=$SECONDS
+start_unix=$(date +%s)
 E2E_PHASE=$PHASE E2E_CLUSTER=$CLUSTER E2E_PROXY_URL=$PROXY_URL \
   "$ROOT/hack/tool.sh" --kube go test -tags e2e -count=1 -p 1 -parallel 1 -timeout 40m -v "${run[@]}" "${pkgs[@]}" 2>&1 \
   | tee "$ROOT/test/e2e/out/e2e.log"
@@ -67,4 +71,8 @@ printf '{"idle_gib": %s, "peak_gib": %s, "elapsed_s": %s, "exit": %s}\n' "${idle
   >"$ROOT/test/e2e/out/memory.json"
 echo "--- e2e summary"
 grep -E '^\s*--- (PASS|FAIL|SKIP)' "$ROOT/test/e2e/out/e2e.log" || true
+# The run's model spend, from the generate_content spans in Tempo
+# (test-strategy.md "Spend cap"). A measurement: it never changes the exit code.
+echo "--- spend"
+"$ROOT/hack/spend.sh" "$start_unix" "e2e PHASES=${phases// /,}" | grep -E 'SPEND|^ {8}' || log "spend measurement failed"
 exit "$code"

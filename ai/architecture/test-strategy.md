@@ -96,7 +96,7 @@ To make the model's part predictable:
 - **Timeouts are generous and explicit.** One turn ≤ 90 s, one scenario step ≤ 3 min, polled every 2 s.
 - **Isolation.** Each test starts with `POST /ui/api/demo/forget-sessions` for its scenario and clears the KV stores it uses (then re-seeds from fixtures if needed). It uses fresh alert IDs and PR numbers. Tests run **serially** (`-p 1 -parallel 1`), so busy sessions and spend are predictable.
 - **One retry for model variance.** A test whose model-driven assertion fails reruns once, from a clean state. It is marked `flaky-model` in the report. If it fails twice, it fails. Proxy-side assertions, such as queue order, setup order and denials in enforce mode, never retry.
-- **Spend cap.** The cluster's proxy config, which the demo and the e2e tests share, lowers the loop guard (max depth 4, fan-out 8 per root), so a runaway agent loop stops fast. A full `make acceptance PHASE=7` run is expected to cost well under $2 on Haiku (an estimate, to be measured in phase 1 (A2A)). A trivial kagent-harness turn sends about 1.9k input tokens, about a tenth of what the Claude harness sent, so the real figure should be lower.
+- **Spend cap.** The cluster's proxy config, which the demo and the e2e tests share, lowers the loop guard (max depth 4, fan-out 8 per root), so a runaway agent loop stops fast. A full `make acceptance PHASE=7` run is expected to cost well under $2 on Haiku (an estimate). **Measured in phase 1 (A2A)** (bead `kc-dtf.17`, 2026-12-05, `hack/spend.sh`: the `gen_ai.usage.*` of every runtime `generate_content` span that started during the run, from Tempo, at Haiku's list price of $1 per million input and $5 per million output tokens; there is no billing API): one `make acceptance PHASE=1` (e2e phases 0 and 1, then ui-e2e phases 0 and 1, 5.6 min) made **100 model calls, 262,710 input and 3,796 output tokens (0 cache reads), $0.28**. The e2e part alone was 89 calls and $0.25 (by Agent: `echo-a` 137k tokens, `echo-b` 54k, `echo-relay` 25k, `pr-reviewer` 20k, `echo-one-audience` 4k); ui-e2e added 11 calls and $0.03. A model call averages about 2.6k input and 40 output tokens, so the cost is almost all input: each turn resends the system prompt and the tool definitions (prompt caching is off). The later phases add longer prompts and more turns, but `PHASE=7` should stay near $1.
 - **On failure** the test saves to `test/e2e/out/<test>/`:
   - the `/ui/api/snapshot` JSON;
   - the test window's Loki logs for namespaces `kagent` (controller and proxy) and `ate-system`;
@@ -145,7 +145,7 @@ Chrome only: one project, `devices['Desktop Chrome']`, on Playwright's Chromium.
 make test                      # unit, Go + Vitest
 make test-contract             # needs Docker
 make ui-test                   # Vitest + Playwright component tests
-make e2e PHASE=3               # e2e for phase 3 only (cluster must be up and seeded)
+make e2e PHASE=3               # e2e for phases 0..3 (cluster must be up and seeded); E2E_PHASES=3 for phase 3 only
 make ui-e2e PHASE=3            # ui-e2e for phases 0..3 (phases are cumulative)
 make acceptance PHASE=3        # e2e + ui-e2e for phases 0..3
 ```
@@ -156,6 +156,7 @@ make acceptance PHASE=3        # e2e + ui-e2e for phases 0..3
   - the API key file present;
   - the CRDs applied;
   - `snapshot.phase ≥ PHASE`.
+- `make e2e` ends by printing the run's model spend (`hack/spend.sh`, see "Spend cap"); `make acceptance` prints the spend of the whole run, e2e and ui-e2e together. Both write `test/e2e/out/spend-<label>.json`.
 - The host is a persistent WSL2 machine, so full suites and parallel Go builds are fine. Only e2e is serial.
 - CI is optional: `unit`, `contract` and `ui-component` need no secrets and could run on GitHub Actions. e2e and ui-e2e stay on the laptop, because of the API key and the kind cluster.
 
@@ -187,12 +188,15 @@ Each line is one e2e test (`e2e: P<n>/<case>`) unless it is marked `ui-e2e`. Pha
 - `P1/fan-out-replies`: `echo-a` told to send to `echo-b` twice in two new sessions gets exactly two replies, each with the `in_reply_to` of its own send.
 - `P1/envelope`: every delivered message's text starts with the caller envelope `[collab] from agent=<ns>/<name> session=<uuid> kind=<send|reply|channel> message=<message_id>`, with `in_reply_to` and `task` on replies. This is checked on the forwarder's record of the message (`GET /ui/api/messages/{id}`), which is deterministic.
 - `P1/create-waits`: `a2a_send` without `session_id` returns only after `CreateSession`, always with a `session_id`.
-- `P1/queue-order`: three sends to one busy session give three deliveries in send order, with ≥ 1 busy retry, none dropped, and each next delivery made as soon as the watcher sees the previous turn end.
-- `P1/loop-guard`: a chain past the configured max depth is refused with the loop-guard error at exactly depth + 1. The off switch is covered by `contract: a2a/loop-guard` only (plans/phase-1.md, owner decision 2).
-- `P1/pr-first-and-cached`: `demo/pr A` twice gives one session for A, cached; then two reviews in the snapshot (the automatic replies to PR #101 and #102, each with the `in_reply_to` of its request).
+- `P1/queue-order`: three sends to one busy session give three deliveries in send order, with ≥ 1 busy retry, none dropped, and each next delivery made as soon as the watcher sees the previous turn end. The proxy never sends into a turn it started itself (it waits for the turn end), so the test makes the session busy with a turn the proxy did not start: a `SendMessage` straight to the controller through `kagent-edge`, as the owner. The proxy's first attempt then meets kagent's busy signal and retries.
+- `P1/loop-guard`: a chain past the configured max depth is refused with the loop-guard error at exactly depth + 1: `echo-relay` with `{"relay": 6}` gives hops 1 to 4 delivered and the send at hop 5 a refused edge (`limit: max_depth`, value 5, max 4) in the snapshot. The off switch is covered by `contract: a2a/loop-guard` only (plans/phase-1.md, owner decision 2).
+- `P1/pr-first-and-cached`: `demo/pr A` twice gives one session for A, cached; then two reviews in the snapshot (the automatic replies to the repo's next two PRs, each with the `in_reply_to` of its request). The proxy's PR counter only grows while it runs, so the numbers are #101 and #102 only on a freshly started proxy; the test reads them from the click answers.
 - `P1/pr-rapid-clicks`: three fast clicks on A give one session, the queue count reaches ≥ 1, and three reviews in PR order. The clicks go through the proxy's external entry, so the per-session queue applies.
 - `P1/pr-two-repos`: A and B get separate sessions.
 - `P1/one-trace-per-click`: each click's trace contains its delivery, the callee's turn and the automatic reply (trace continuity only).
+- `P1/s-obs-2-chain`: spike S-OBS-2 in its full form ([observability.md](observability.md), bead `kc-dtf.6`): one external-entry request → `echo-a` → `a2a_send` → `echo-b` → automatic reply → `echo-a` → automatic reply to the proxy, every span in one trace ID with no orphan root, 5 of 5 runs; `collab.parent_source` on `mcp.tool/a2a_send` recorded.
+- In Go, each `e2e: P1/<case>` is the subtest `TestP1/<case>` of `test/e2e/phase1` (run one with `make e2e PHASE=1 E2E_PHASES=1 E2E_RUN='TestP1/loop-guard$'`). Every test starts with `forget-sessions` for `pr`. Model-driven steps (`echo-a` makes the sends it was asked for, `echo-relay` relays) retry once; everything else is the proxy's and never retries.
+- **Reply format.** No phase 1 test asserts that a reply turn after a tool-using callee succeeds (see "Test agents"): `echo-b` calls no tool, so `echo-a`'s reply turns are checked (`P1/automatic-reply`, `P1/s-obs-2-chain`), and `echo-relay`'s reply turns are not (`P1/loop-guard`). If the reply format changes so those turns succeed, `P1/loop-guard` can also assert them; if it changes what a reply's parts or text are, `P1/envelope` (the reply message's text after the envelope) and the `pr-reviewer` reviews (`P1/pr-*`, which never read the text) are the tests to recheck.
 - `ui-e2e: P1/pr-view`: the buttons fill the cache rows, the session cards, the queue count and the reviews box.
 
 ### Phase 2 (KV): KVStore and PR tips

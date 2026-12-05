@@ -1,6 +1,6 @@
-# Observability spike results (phase 0, foundations)
+# Observability spike results (phase 0 (foundations) and the phase 1 (A2A) S-OBS-2 chain)
 
-Results of the phase-0 observability checks in [architecture/observability.md](../architecture/observability.md#phase-0-spike-trace-continuity-and-live-view-coverage). T14 (`kc-ef8.20`) recorded S-OBS-1, the phase-0 form of S-OBS-2, S-OBS-3 and S-OBS-6 below, from the phase-0 e2e tests. The full S-OBS-2 chain is `kc-dtf.6` in phase 1 (A2A).
+Results of the phase-0 observability checks in [architecture/observability.md](../architecture/observability.md#phase-0-spike-trace-continuity-and-live-view-coverage). T14 (`kc-ef8.20`) recorded S-OBS-1, the phase-0 form of S-OBS-2, S-OBS-3 and S-OBS-6 below, from the phase-0 e2e tests. The full S-OBS-2 chain (`kc-dtf.6`, folded into `kc-dtf.17`) ran in phase 1 (A2A); its results are in its own section below.
 
 All of these run as `make e2e PHASE=0` (`TestP0/telemetry`, `TestP0/turn-end-lag`, `test/e2e/phase0/`) on `kagent-collab-p0` with real Haiku; the numbers below are from the first of the two clean full runs on 2026-11-30 (both passed; bead `kc-ef8.20` has both). Every request is an external-entry request to `echo-a` asking for `collab_whoami` (the phase-0 demo action, owner decision 8), or, for agentgateway, an A2A request through `kagent-edge`.
 
@@ -35,7 +35,34 @@ The second full run gave the same: 5 of 5, one root each, `parent_source=header`
 
 **Through agentgateway:** an A2A `SendMessage` to `echo-a` through `kagent-edge` with a caller `traceparent` gives one trace (`eab24324a6bb280e41b0c53885925fdc`, 25 spans, services `agentgateway`, `kagent-controller`, `echo-a`): agentgateway's `POST /agents/*` is the child of the caller's span, its `POST kagent-controller…:8083` is the parent of the controller's `POST /agents/`, and the runtime's turn (`a2a.request`, `invoke_agent echo_a`) runs inside the controller's `SendMessage`. No proxy span: `echo-a` is not a writer, so the edge sends it straight to the controller.
 
-The full chain (`a2a_send` and automatic replies) is `kc-dtf.6`, phase 1 (A2A).
+The full chain (`a2a_send` and automatic replies) is `kc-dtf.6`, phase 1 (A2A): see the next section.
+
+## S-OBS-2 (full form, phase 1 (A2A)): the `a2a_send` and automatic-reply chain
+
+**Pass, 5 of 5 runs, in every run made** (bead `kc-dtf.17`, which `kc-dtf.6` was folded into; 2026-12-05 on `kagent-collab-p1`). Run as `e2e: P1/s-obs-2-chain` (`TestP1/s-obs-2-chain`, `test/e2e/phase1/sobs2_test.go`). Each run is one external-entry request to `echo-a` ("Send the text "ping-…" to echo-b."; there is no demo button for the echo agents, so the request plays the demo action) → `echo-a`'s turn → `execute_tool a2a_send` → the proxy's `mcp.tool/a2a_send` (`CreateSession` for a new `echo-b` session, then `a2a.enqueue`) → `a2a.deliver` → `echo-b`'s turn → `a2a.watch` → the automatic reply's `a2a.enqueue` (a child of `echo-b`'s `a2a.watch`) → `a2a.deliver` → `echo-a`'s second turn; and `echo-a`'s first turn's own automatic reply to the proxy (the external caller), recorded at the end of its `a2a.watch`.
+
+What each run checks:
+- every proxy record of the chain (four edges: external send, `a2a_send`, reply into `echo-a`, reply to the proxy; three turns) carries the same trace ID;
+- in Tempo that trace has **exactly one root**, the proxy's `POST /agents/kagent/echo-a`;
+- it holds both sessions: two runtime turns of `echo-a` (`a2a.request` and `invoke_agent echo_a`, `gen_ai.conversation.id` = its session) and one of `echo-b`;
+- three `a2a.enqueue` (two `send`, one `reply`), three `a2a.deliver`, three `a2a.watch`, each with a task state;
+- `mcp.tool/a2a_send` runs inside `echo-a`'s `execute_tool a2a_send`.
+
+**`collab.parent_source` on `mcp.tool/a2a_send` = `header` in every run** (10 of 10 over the two series below): the kagent harness sends `traceparent` on MCP calls, so the `session_turn` fallback was never needed. `mcp.tool/a2a_send` has an unexported parent (the actor's egress hop, as for `collab_whoami` in phase 0); it is in the trace and not a root.
+
+Both of `echo-a`'s turns ended `TASK_STATE_COMPLETED` in every run. `echo-b` calls no tool, so the reply into `echo-a` carries text only; a reply from a tool-using callee fails the caller's reply turn (see "Test agents" in [test-strategy.md](../architecture/test-strategy.md)), which this chain doesn't hit.
+
+Series in the `make acceptance PHASE=1` run (all `parent_source=header`, one root each):
+
+| Run | Trace | Spans | Unexported parents |
+| --- | --- | --- | --- |
+| 1 | `dc0c3ae83f5c80aeb2172c79d804d684` | 106 | 27 |
+| 2 | `441ef82d0d43ee1930293530904b33a4` | 96 | 20 |
+| 3 | `cc118a963418c4374d0561a71764bea7` | 99 | 20 |
+| 4 | `51929c82e83b411ce78a07a4eeef55fe` | 108 | 27 |
+| 5 | `dca60618bc94146909c8eeb43f27ec72` | 109 | 27 |
+
+The unexported parents are the same kinds as in phase 0: the runtimes' gRPC `SendMessage` server spans (3), `mcp.tool/a2a_send` (1), and the controller's `TaskStoreService/*` server spans. An earlier separate run of the test (first trace `9ebf0426d981a17b4981f9916c1aed18`, 97–107 spans) gave the same result.
 
 ## S-OBS-3: turn-end lag
 

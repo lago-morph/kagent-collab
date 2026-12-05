@@ -203,7 +203,7 @@ From test-strategy.md (phase 1 list), observability.md (S-OBS-2), ui-spec §9.2,
 | `e2e: P1/create-waits` | `a2a_send` without `session_id` returns only after `CreateSession`, always with a `session_id`. | T9 |
 | `e2e: P1/queue-order` | Three sends to one busy session: three deliveries in send order, ≥ 1 busy retry, none dropped, each next delivery made as soon as the watcher sees the previous turn end. | T9 |
 | `e2e: P1/loop-guard` | `echo-relay` with `{"relay": 6}`: hops 1 to 4 delivered, the send at hop 5 refused with `quota_exceeded`, `details.limit = max_depth`, shown as a loop-guard edge in the snapshot. The off switch is covered by `contract: a2a/loop-guard` (question 2). | T9 |
-| `e2e: P1/pr-first-and-cached` | `demo/pr A` twice: one session for A, cached; two reviews, the automatic replies to PR #101 and #102, each with the `in_reply_to` of its request. | T9 |
+| `e2e: P1/pr-first-and-cached` | `demo/pr A` twice: one session for A, cached; two reviews, the automatic replies to the two PR requests (#101 and #102 on a fresh proxy), each with the `in_reply_to` of its request. | T9 |
 | `e2e: P1/pr-rapid-clicks` | Three fast clicks on A: one session, queue count ≥ 1, three reviews in PR order. | T9 |
 | `e2e: P1/pr-two-repos` | A and B get separate sessions. | T9 |
 | `e2e: P1/one-trace-per-click` | Each click's trace (from its `traceId`) holds its delivery, the callee's turn and the automatic reply. | T9 |
