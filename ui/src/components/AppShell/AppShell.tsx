@@ -26,8 +26,15 @@ import { useStore } from "../../store/store";
 import { useThemeMode } from "../../theme/mode";
 import { Pill, type PillTone } from "../Pill/Pill";
 
-/** The tabs a phase shows (ui-spec §6). Phase 0 (foundations) has only System. */
-const TABS = [{ key: "system", path: "/system", label: "System" }] as const;
+/**
+ * The tabs and the first phase each shows in (ui-spec §6): System from
+ * phase 0 (foundations), PR review from phase 1 (A2A). Incident response
+ * joins in phase 3 (channels). A tab the phase does not support is hidden.
+ */
+const ALL_TABS = [
+  { key: "pr", path: "/pr", label: "PR review", from: 1 },
+  { key: "system", path: "/system", label: "System", from: 0 },
+] as const;
 
 const BADGE_LABEL: Record<Primitive, string> = { a2a: "A2A", kv: "KV", channel: "Channel", object: "Object" };
 const BADGE_ORDER: Primitive[] = ["a2a", "kv", "channel", "object"];
@@ -70,6 +77,7 @@ function Header() {
   const health = useStore(selectHealth);
   const grafana = useStore(selectGrafanaBaseUrl);
   const { mode, toggle } = useThemeMode();
+  const TABS = ALL_TABS.filter((tab) => tab.from <= (phase ?? 0));
   const active = TABS.find((tab) => loc.pathname.startsWith(tab.path))?.key ?? "system";
   const pill = CONNECTION_PILL[connection];
 

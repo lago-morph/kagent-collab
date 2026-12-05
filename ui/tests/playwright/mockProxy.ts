@@ -3,11 +3,14 @@
 // real HTTP server in the test process, because Chromium adds Last-Event-ID
 // below the request interception layer (page.route never sees it); the server
 // sees the real request. It plays a script, one SSE response per request, and
-// records each request's URL and Last-Event-ID.
+// records each request's URL and Last-Event-ID. In live mode the stream
+// stays open after the script and the test pushes events as the demo
+// controls are pressed (the PR script). POSTs to /ui/api/demo/ and the
+// message and queue GETs are answered from the test's handlers.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page, Route } from "@playwright/test";
-import type { EventType, Health, Snapshot } from "../../src/api/types";
+import type { EventType, Health, MessageText, Queue, Snapshot } from "../../src/api/types";
 
 export interface SseEvent {
   /** `<epoch>.<seq>`; omitted for resync, which has no id. */
@@ -32,16 +35,54 @@ export function sseBody(events: SseEvent[], retryMs = 300): string {
   return body;
 }
 
+/** A mocked answer to a POST: status and JSON body. */
+export interface PostAnswer {
+  status: number;
+  json: unknown;
+}
+
 export class MockProxy {
   snapshots: Snapshot[] = [];
   health: Health | null = null;
   /** SSE responses in order; after the script, an idle stream (heartbeat only). */
   script: SseEvent[][] = [];
+  /**
+   * Live mode: after the script, keep the stream open and send what the test
+   * pushes (push()), numbered on from `seq`. Off: the idle stream above.
+   */
+  live = false;
+  /** The last seq sent; set it to the snapshot's seq before pushing. */
+  seq = 0;
+  /** POST /ui/api/demo/... answers, by path; every POST is recorded in `posts`. */
+  onPost: (path: string, body: unknown) => PostAnswer | Promise<PostAnswer> = (path) => ({
+    status: 404,
+    json: { error: { code: "not_found", message: `no mock for POST ${path}` } },
+  });
+  readonly posts: { path: string; body: unknown }[] = [];
+  /** GET /ui/api/messages/{id} and GET /ui/api/sessions/{id}/queue answers. */
+  messages: Record<string, MessageText> = {};
+  queues: Record<string, Queue> = {};
   /** When true, every /ui/api request fails as if the proxy were gone. */
   down = false;
   readonly eventsRequests: EventsRequest[] = [];
   snapshotCount = 0;
   private sse: Server | null = null;
+  private open: ServerResponse[] = [];
+
+  /** Live mode: sends events on every open stream, with ids `<epoch>.<seq>`. */
+  push(epoch: string, events: { event: EventType; data: unknown }[]): void {
+    let body = "";
+    for (const e of events) {
+      this.seq++;
+      body += `id: ${epoch}.${this.seq}\nevent: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`;
+    }
+    for (const res of this.open) res.write(body);
+  }
+
+  /** How many live streams are open. */
+  get openStreams(): number {
+    return this.open.length;
+  }
 
   constructor(private page: Page) {}
 
@@ -66,6 +107,14 @@ export class MockProxy {
       "cache-control": "no-cache",
       "access-control-allow-origin": "*",
     });
+    if (!next && this.live) {
+      res.write("retry: 1000\n\n: hb\n\n");
+      this.open.push(res);
+      req.on("close", () => {
+        this.open = this.open.filter((r) => r !== res);
+      });
+      return;
+    }
     // Idle: a heartbeat, then a reconnect well within the 5 s grace.
     res.end(next ? sseBody(next) : "retry: 1000\n\n: hb\n\n");
   }
@@ -93,6 +142,27 @@ export class MockProxy {
         return;
       }
       default:
+        if (req.method() === "POST" && url.pathname.startsWith("/ui/api/demo/")) {
+          const path = url.pathname.slice("/ui/api".length);
+          const body: unknown = req.postDataJSON();
+          this.posts.push({ path, body });
+          const answer = await this.onPost(path, body);
+          await route.fulfill({ status: answer.status, json: answer.json });
+          return;
+        }
+        {
+          const msg = /^\/ui\/api\/messages\/([^/]+)$/.exec(url.pathname);
+          const queue = /^\/ui\/api\/sessions\/([^/]+)\/queue$/.exec(url.pathname);
+          const found = msg
+            ? this.messages[decodeURIComponent(msg[1])]
+            : queue
+              ? this.queues[decodeURIComponent(queue[1])]
+              : undefined;
+          if (found) {
+            await route.fulfill({ json: found });
+            return;
+          }
+        }
         await route.fulfill({
           status: 404,
           json: { error: { code: "not_found", message: `no mock for ${url.pathname}` } },

@@ -3,11 +3,23 @@
 import {
   EVENT_GUARDS,
   EVENT_TYPES,
+  isDemoPrResponse,
+  isErrorBody,
+  isForgetSessionsResponse,
   isHealth,
+  isMessageText,
+  isQueue,
   isSnapshot,
+  type DemoPrResponse,
   type EventData,
   type EventType,
+  type ForgetSessionsRequest,
+  type ForgetSessionsResponse,
   type Health,
+  type MessageText,
+  type Queue,
+  type Repo,
+  type SessionId,
   type Snapshot,
 } from "./types";
 
@@ -24,16 +36,74 @@ export function parseEventId(id: string): { epoch: string; seq: number } | null 
   return { epoch: id.slice(0, dot), seq };
 }
 
-async function getJSON<T>(path: string, guard: (v: unknown) => v is T): Promise<T> {
-  const res = await fetch(API_BASE + path, { credentials: "same-origin" });
-  if (!res.ok) throw new Error(`GET ${API_BASE}${path}: ${res.status}`);
-  const body: unknown = await res.json();
-  if (!guard(body)) throw new Error(`GET ${API_BASE}${path}: unexpected body`);
-  return body;
+/**
+ * A failed /ui/api call. `code` is the shared error code from the proxy's
+ * `{error:{code,message}}` body; "unreachable" when no answer came back, and
+ * "internal" when the answer was not that shape.
+ */
+export class ApiError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
 }
+
+async function call<T>(
+  method: "GET" | "POST",
+  path: string,
+  guard: (v: unknown) => v is T,
+  body?: unknown,
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, {
+      method,
+      credentials: "same-origin",
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError("unreachable", "proxy unreachable", 0);
+  }
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch {
+    parsed = undefined;
+  }
+  if (!res.ok) {
+    if (isErrorBody(parsed)) throw new ApiError(parsed.error.code, parsed.error.message, res.status);
+    throw new ApiError("internal", `${method} ${API_BASE}${path}: ${res.status}`, res.status);
+  }
+  if (!guard(parsed)) throw new ApiError("internal", `${method} ${API_BASE}${path}: unexpected body`, res.status);
+  return parsed;
+}
+
+const getJSON = <T>(path: string, guard: (v: unknown) => v is T): Promise<T> => call("GET", path, guard);
 
 export const fetchSnapshot = (): Promise<Snapshot> => getJSON("/snapshot", isSnapshot);
 export const fetchHealth = (): Promise<Health> => getJSON("/health", isHealth);
+
+/** GET /ui/api/messages/{id}: the full text the proxy kept, caller envelope line first. */
+export const fetchMessage = (id: string): Promise<MessageText> =>
+  getJSON(`/messages/${encodeURIComponent(id)}`, isMessageText);
+
+/** GET /ui/api/sessions/{id}/queue: the messages held for one session, head first. */
+export const fetchQueue = (id: SessionId): Promise<Queue> =>
+  getJSON(`/sessions/${encodeURIComponent(id)}/queue`, isQueue);
+
+/** POST /ui/api/demo/pr, "New PR on repo A/B": 202 once the PR request is queued. */
+export const postDemoPr = (repo: Repo): Promise<DemoPrResponse> =>
+  call("POST", "/demo/pr", isDemoPrResponse, { repo });
+
+/** POST /ui/api/demo/forget-sessions: clears that scenario's demo cache. */
+export const postForgetSessions = (
+  scenario: ForgetSessionsRequest["scenario"],
+): Promise<ForgetSessionsResponse> => call("POST", "/demo/forget-sessions", isForgetSessionsResponse, { scenario });
 
 /** What the event stream reports to the store. */
 export interface StreamHandlers {

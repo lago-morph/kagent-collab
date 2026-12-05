@@ -1,6 +1,6 @@
 // The one store's reducer (architecture/ui.md "State handling"): a snapshot,
 // then SSE events applied in seq order. Pure; the live wiring is in live.ts.
-import type { Health, LiveEvent, Snapshot } from "../api/types";
+import type { DemoCaches, Health, LiveEvent, SessionId, Snapshot } from "../api/types";
 
 /** Same caps as the server: newest 2,000 edges and turns, newest 50 traces. */
 export const EDGE_CAP = 2000;
@@ -23,6 +23,13 @@ export interface State {
   /** When the proxy last answered (ms since epoch), for "Offline, showing state as of". */
   lastContactAt: number | null;
   health: Health | null;
+  /**
+   * Demo sessions the visualizer no longer caches ("Forget sessions"): they
+   * fade and collapse under "earlier sessions (n)" (ui-spec §3.1). UI-only:
+   * a caches event adds the sessions it dropped; a snapshot counts every
+   * scenario session that is not cached and not starting.
+   */
+  forgotten: SessionId[];
 }
 
 export type Action =
@@ -38,7 +45,30 @@ export const initialState: State = {
   connection: "connecting",
   lastContactAt: null,
   health: null,
+  forgotten: [],
 };
+
+/** Every session ID in the demo caches (repo -> session, responder -> session). */
+export function cachedSessionIds(c: DemoCaches): Set<SessionId> {
+  const ids = new Set<SessionId>();
+  for (const id of [...Object.values(c.repos), ...Object.values(c.responders)]) if (id) ids.add(id);
+  return ids;
+}
+
+/** On load: the PR scenario's sessions that are neither cached nor still being created. */
+function forgottenOnLoad(v: Snapshot): SessionId[] {
+  const cached = cachedSessionIds(v.caches);
+  return v.sessions
+    .filter((s) => s.agent === v.scenarios.pr.agent && !cached.has(s.id) && s.state !== "starting")
+    .map((s) => s.id);
+}
+
+/** After a caches event: add the sessions the new caches dropped. */
+function forgottenAfter(forgotten: SessionId[], before: DemoCaches, after: DemoCaches): SessionId[] {
+  const now = cachedSessionIds(after);
+  const dropped = [...cachedSessionIds(before)].filter((id) => !now.has(id) && !forgotten.includes(id));
+  return dropped.length ? [...forgotten, ...dropped] : forgotten;
+}
 
 /** Replaces the item with the same key in place, or appends; then keeps the newest `cap`. */
 function upsert<T>(list: T[], item: T, same: (a: T) => boolean, cap = Infinity): T[] {
@@ -95,7 +125,12 @@ export function applyEvent(v: Snapshot, ev: LiveEvent): Snapshot {
 export function reduce(state: State, action: Action): State {
   switch (action.type) {
     case "snapshot":
-      return { ...state, view: action.snapshot, resyncNeeded: false };
+      return {
+        ...state,
+        view: action.snapshot,
+        resyncNeeded: false,
+        forgotten: forgottenOnLoad(action.snapshot),
+      };
     case "event": {
       const v = state.view;
       const ev = action.event;
@@ -103,7 +138,8 @@ export function reduce(state: State, action: Action): State {
       if (ev.epoch !== v.epoch) return { ...state, resyncNeeded: true };
       if (ev.seq <= v.seq) return state; // duplicate, or already in the snapshot
       if (ev.seq > v.seq + 1) return { ...state, resyncNeeded: true }; // gap
-      return { ...state, view: { ...applyEvent(v, ev), seq: ev.seq } };
+      const forgotten = ev.type === "caches" ? forgottenAfter(state.forgotten, v.caches, ev.data) : state.forgotten;
+      return { ...state, view: { ...applyEvent(v, ev), seq: ev.seq }, forgotten };
     }
     case "connection":
       return state.connection === action.connection ? state : { ...state, connection: action.connection };

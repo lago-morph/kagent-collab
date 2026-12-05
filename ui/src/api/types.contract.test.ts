@@ -17,8 +17,17 @@ import {
   isMessageText,
   isQueue,
   isSnapshot,
+  type DemoCaches,
+  type DemoPrResponse,
   type EventType,
+  type Queue,
+  type Review,
+  type Snapshot,
 } from "./types";
+import { sentText } from "../components/DemoControls/text";
+import { loopGuardText } from "../components/labels";
+import { cachedSessionIds } from "../store/reducer";
+import { reviewsByRepo } from "../store/selectors";
 
 const DIR = new URL("../../../test/fixtures/ui-types/", import.meta.url);
 const read = (name: string): unknown => JSON.parse(readFileSync(new URL(name, DIR), "utf8"));
@@ -74,6 +83,30 @@ describe("contract: ui/types", () => {
     const pr = read("demo-pr.json") as Record<string, unknown>;
     expect(isDemoPrResponse({ ...pr, repo: "C" })).toBe(false);
     expect(isDemoPrResponse({ ...pr, queuePosition: "1" })).toBe(false);
+  });
+
+  // Phase 1 (A2A): the PR view reads these fields from the Go samples.
+  it("event-review.json and event-caches.json feed the PR view", () => {
+    const review = (read("event-review.json") as { data: Review }).data;
+    expect(reviewsByRepo([review]).get("A")?.map((r) => r.pr)).toEqual([101]);
+    expect(`review-item-${review.repo.toLowerCase()}-${review.pr}`).toBe("review-item-a-101");
+    const caches = (read("event-caches.json") as { data: DemoCaches }).data;
+    expect(Object.keys(caches.repos).sort()).toEqual(["A", "B"]);
+    expect(cachedSessionIds(caches).has(caches.repos.A!)).toBe(true);
+  });
+
+  it("demo-pr.json gives the toast's 'queued n' from queuePosition", () => {
+    const r = read("demo-pr.json") as DemoPrResponse;
+    expect(sentText(r)).toBe(`Sent PR #${r.pr} to ${r.sessionId.slice(0, 8)}, queued ${r.queuePosition}`);
+  });
+
+  it("the snapshot's refused edge carries the loop-guard fields the row text needs", () => {
+    const snap = read("snapshot.json") as Snapshot;
+    const refused = snap.edges.find((e) => e.status === "refused");
+    expect(refused?.loopGuard).toBeDefined();
+    expect(loopGuardText(refused!.loopGuard!)).toBe("Loop guard: depth 9 > max 8, not sent");
+    const queue = read("queue.json") as Queue;
+    expect(queue.items[0].attempts).toBeGreaterThan(0); // the head, being retried
   });
 
   it("the guards reject drift", () => {
