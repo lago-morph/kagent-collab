@@ -5,7 +5,9 @@ import {
   grafanaHome,
   grafanaTraceUrl,
   kagentAgentUrl,
+  kagentSessionUrl,
   kagentUiBase,
+  sessionLogsUrl,
 } from "./links";
 
 const decodeLeft = (url: string) => JSON.parse(decodeURIComponent(new URL(url).searchParams.get("left")!));
@@ -59,5 +61,20 @@ describe("unit: ui/kagent-links", () => {
 
   it("links an Agent to /agents/:namespace/:name", () => {
     expect(kagentAgentUrl("http://localhost:8082", "kagent/echo-a")).toBe("http://localhost:8082/agents/kagent/echo-a");
+  });
+
+  it("links a session to the kagent chat, /agents/:id/chat with the full UUID", () => {
+    expect(kagentSessionUrl("http://localhost:8082/", "3f2a9c1e-0b7d-4e2a-9f10-6c1d2e3f4a5b")).toBe(
+      "http://localhost:8082/agents/3f2a9c1e-0b7d-4e2a-9f10-6c1d2e3f4a5b/chat",
+    );
+  });
+
+  it("builds the session logs query of observability.md", () => {
+    const url = sessionLogsUrl("http://localhost:3000/grafana", "s-1");
+    expect(decodeLeft(url)).toEqual({
+      datasource: "loki",
+      queries: [{ expr: '{service_name=~".+"} | json | gen_ai_conversation_id="s-1" or collab_session_id="s-1"' }],
+    });
+    expect(sessionLogsUrl("", "s-1")).toBe("");
   });
 });

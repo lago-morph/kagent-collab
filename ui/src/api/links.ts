@@ -1,6 +1,6 @@
 // Links out of the visualizer: Grafana deep links (observability.md
 // "Grafana links") and kagent UI pages (ui-spec §2.4).
-import type { AgentRef, HealthCheckName, TraceId } from "./types";
+import type { AgentRef, HealthCheckName, SessionId, TraceId } from "./types";
 
 function trimSlash(base: string): string {
   return base.replace(/\/+$/, "");
@@ -68,6 +68,19 @@ export function kagentUiBase(loc: Pick<Location, "protocol" | "hostname" | "port
 export function kagentAgentUrl(base: string, agent: AgentRef): string {
   const [ns, name] = splitRef(agent);
   return `${trimSlash(base)}/agents/${encodeURIComponent(ns)}/${encodeURIComponent(name)}`;
+}
+
+/** kagent's chat for one session, `/agents/:id/chat` with the full session UUID (ui-spec §2.4, §4.1). */
+export function kagentSessionUrl(base: string, session: SessionId): string {
+  return `${trimSlash(base)}/agents/${encodeURIComponent(session)}/chat`;
+}
+
+/** Grafana logs filtered to one session (observability.md "Grafana links", session logs). */
+export function sessionLogsUrl(grafanaBaseUrl: string, session: SessionId): string {
+  return grafanaLogsUrl(
+    grafanaBaseUrl,
+    `{service_name=~".+"} | json | gen_ai_conversation_id="${session}" or collab_session_id="${session}"`,
+  );
 }
 
 /** "namespace/name" into its parts; a bare name gets namespace "". */

@@ -41,6 +41,7 @@ This is kagent's UI stack (`/tmp/ref/kagent/ui/package.json`), cut down:
 | UI | React 19, antd 6, `@emotion/react`, `lucide-react` |
 | Graph | `@xyflow/react` (React Flow 12) |
 | Dates | `date-fns` |
+| Markdown | `react-markdown`, `remark-gfm`, `remark-breaks` (kagent's chat renderer, no raw-HTML plugin), for review text |
 | Routing | `react-router-dom` 7 with `basename: '/ui'`. Routes are `/ui/pr`, `/ui/incident` and `/ui/system` (ui-spec), plus `?session=<uuid>` (optional, ui-spec §10) |
 | Theme | `ui/src/theme/theme.ts` is copied from kagent `ui/src/theme/theme.ts` (v1.0.1), with a header naming the source. It is used through antd `ConfigProvider` and an Emotion `ThemeProvider` |
 | Tests | Vitest + `@testing-library/react` + `msw` (as kagent), Playwright (Chrome only) |
@@ -257,7 +258,7 @@ The demo caches live in the proxy, so a reload and a second viewer see the same 
 | --- | --- | --- |
 | `AppShell` | header (tabs, policy badges, connection pill, Grafana link, theme toggle) and footer (health, phase, build) | `policy`, `phase`, `build`, health poll, `connection` |
 | `SystemView` | from phase 0 (foundations and spikes): backend health, the Agent list, recent traces with links, rules popovers | health, `catalog`, `recentTraces`, `rules` |
-| `SessionGraph` | `@xyflow/react` canvas: Agent groups with session cards (name, short ID, state, queue count, retrying icon, object boxes), message edges, channel rows/boxes per instance | `sessions`, `edges` (last 10 minutes), `objects` |
+| `SessionGraph` | From phase 3 (channels), with the incident view; the PR view has no canvas and lays its session cards out in fixed lanes (plans/phase-1.md §3, owner decision 6). `@xyflow/react` canvas: Agent groups with session cards (name, short ID, state, queue count, retrying icon, object boxes), message edges, channel rows/boxes per instance | `sessions`, `edges` (last 10 minutes), `objects` |
 | `SessionCard` / `QueueBadge` / `ObjectBoxes` | one session; its queue count and retrying flag; object boxes: loaded (`fetch`, dashed "claim check issued") and uploaded (`upload`, dashed when `issued`, solid when `uploaded`) | `Session`, `objects` by session |
 | `ReportList` | the incident view's "Incident reports" panel: objects uploaded to `incident-reports`, newest first | `objects` where `direction = 'upload'` and store = `scenarios.incident.objectStore` |
 | `ActivityStrip` | scrolling message rows (send, reply, channel) with kind filters and pause; click for the full text and a trace link | `edges`, `denials`, `objects`, kv clears |
@@ -265,6 +266,7 @@ The demo caches live in the proxy, so a reload and a second viewer see the same 
 | `ReviewBox` | PR reviews (markdown, as in kagent chat): `pr-reviewer`'s replies to PR requests | `reviews` |
 | `KvTable` | one per KVStore in the view: key, value, last writer, time; flashes on change | `kv` |
 | `DenialCards` | denials from phase 4 (enforcement for A2A, KV and channels) onward, shown in place and in the activity strip | `denials` |
+| `PrView` | from phase 1 (A2A): controls, cache rows, the `pr-reviewer` group of `SessionCard`s in fixed lanes (forgotten sessions faded under "earlier sessions (n)"), `ReviewBox`, `ActivityStrip`, `SessionInspector` | `scenarios.pr`, `caches`, `sessions`, `edges`, `turns`, `reviews` |
 | `CacheRows` | repo -> session and responder -> session | `caches` |
 | `DemoControls` / `PolicyProbes` | the scenario buttons, and the optional probes. A button is disabled only while its own POST is in flight, or as ui-spec says (unhealthy backend, forget while queues are non-empty) | POSTs above |
 
@@ -291,6 +293,8 @@ Links to the kagent UI (System view Agents, later the inspector) need no config:
   An event with `seq <= state.seq` is ignored, which makes the snapshot/stream race safe. A gap (`seq > state.seq + 1`) triggers a resync.
 - Upserts are by id. The client keeps the same caps as the server (2,000 edges, turns and messages) and drops the oldest first.
 - UI-only state (selected node, open drawer, tab) lives in component state and the URL hash. It is not persisted.
+- Forgotten sessions ("Forget sessions") are UI-only state in the store, `forgotten`: a `caches` event adds the sessions it dropped from the cache; a snapshot counts every PR-scenario session that is neither cached nor `starting`. The PR view shows them faded under "earlier sessions (n)".
+- PR view derivations (selectors): a PR request is a `send` edge from `visualizer` to a `pr-reviewer` session, its repo and PR read from the body JSON in `preview`. It is `queued` while the edge is queued, `handling` once delivered, and done once a reply edge names it in `inReplyTo`, its turn has ended, or it failed.
 - No optimistic updates. A button press shows a toast with the returned `traceId`. The graph changes only from events.
 
 ## Reconnect

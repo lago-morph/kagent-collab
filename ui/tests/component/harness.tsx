@@ -9,6 +9,9 @@ import { App } from "../../src/App";
 import { openEvents, type EventSourceCtor } from "../../src/api/client";
 import type { Health, Snapshot } from "../../src/api/types";
 import { LiveStore } from "../../src/store/live";
+import { StoreProvider } from "../../src/store/store";
+import { ThemeModeProvider } from "../../src/theme/mode";
+import type { ReactElement, ReactNode } from "react";
 import { FakeEventSource } from "../fakeEventSource";
 
 export const KAGENT_BASE = "http://localhost:8082";
@@ -45,6 +48,25 @@ export function renderApp(path = "/system") {
     </MemoryRouter>,
   );
   return { ...utils, store, unmountAll: () => (store.stop(), utils.unmount()) };
+}
+
+/**
+ * Renders one component inside the theme and a store already holding a
+ * snapshot and health, without the stream (for components on their own).
+ */
+export function renderWithStore(ui: ReactElement, opts: { snapshot?: Snapshot; health?: Health } = {}) {
+  const store = new LiveStore();
+  if (opts.snapshot) store.dispatch({ type: "snapshot", snapshot: opts.snapshot });
+  if (opts.health) store.dispatch({ type: "health", health: opts.health });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter>
+      <ThemeModeProvider>
+        <StoreProvider store={store}>{children}</StoreProvider>
+      </ThemeModeProvider>
+    </MemoryRouter>
+  );
+  const utils = render(ui, { wrapper });
+  return { ...utils, store };
 }
 
 /** Lets the mocked fetches resolve inside act, so React applies them before asserting. */
