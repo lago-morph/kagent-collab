@@ -84,7 +84,9 @@ type Message struct {
 	// Parts are forwarded verbatim after the envelope part: for kind=reply
 	// the callee's result parts (kagent.ResultParts); for an external-entry
 	// send whose request was not exactly one plain text part, the request's
-	// parts (then Body is empty).
+	// parts (then Body is empty). A reply's data parts go out as text parts
+	// holding their JSON exactly (Outgoing, DeliveredPart); Parts itself is
+	// never changed, and the record keeps it as it is.
 	Parts []*a2a.Part
 	// InReplyTo is, for kind=reply only, the message_id this answers (the
 	// publish ID for a channel delivery's reply).

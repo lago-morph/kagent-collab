@@ -53,9 +53,11 @@ func (f *Forwarder) OnExternalReply(fn func(ctx context.Context, r ExternalReply
 
 // reply sends the automatic reply for a turn that has ended, inside the
 // callee's a2a.watch (ctx): for a send or channel message only, never for a
-// reply. The reply is NewReply's: the envelope part, then result verbatim. A
-// session caller gets it through its own queue (Enqueue, so a2a.enqueue is a
-// child of a2a.watch); an external caller's reply is recorded and reported.
+// reply. The reply is NewReply's: the envelope part, then result verbatim
+// (Outgoing delivers its data parts as text; the record keeps them as they
+// are). A session caller gets it through its own queue (Enqueue, so
+// a2a.enqueue is a child of a2a.watch); an external caller's reply is
+// recorded and reported.
 func (f *Forwarder) reply(ctx context.Context, w watchedTurn, task *a2a.Task, result []*a2a.Part, at time.Time) {
 	if !w.msg.EarnsReply() {
 		return
@@ -85,7 +87,7 @@ func (f *Forwarder) externalReply(ctx context.Context, r Message, state a2a.Task
 	out := Outgoing(r)
 	f.records.putMessage(MessageRecord{
 		ID: r.ID.String(), Kind: string(r.Kind), Agent: r.To.Agent, InReplyTo: r.InReplyTo.String(),
-		Parts: out.Parts, TraceID: traceID, At: at,
+		Parts: RecordedParts(r), TraceID: traceID, At: at,
 	})
 	f.records.updateMessage(r.InReplyTo.String(), func(m *MessageRecord) { m.ReplyID = r.ID.String() })
 

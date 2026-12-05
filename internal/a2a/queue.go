@@ -103,10 +103,12 @@ func (f *Forwarder) Enqueue(ctx context.Context, m Message) (position int, err e
 	it := &item{msg: m, out: out, enqueuedAt: now, traceID: traceID, preview: liveview.Preview(bodyText(m))}
 	it.edge = edgeFor(m, it.preview, traceID, now)
 
-	// The record and the edge exist before the item can be delivered.
+	// The record and the edge exist before the item can be delivered. The
+	// record keeps a reply's parts as they are; only out turns its data parts
+	// into text.
 	rec := MessageRecord{
 		ID: m.ID.String(), Kind: string(m.Kind), Agent: m.To.Agent, SessionID: m.To.Session,
-		Parts: out.Parts, TraceID: traceID, At: now,
+		Parts: RecordedParts(m), TraceID: traceID, At: now,
 	}
 	if m.Kind == KindReply {
 		rec.InReplyTo = m.InReplyTo.String()
@@ -262,8 +264,8 @@ func bodyText(m Message) string {
 // displayText is the message's full text for GET /ui/api/messages/{id}: the
 // caller envelope line, a blank line, then the body (for a reply, its text
 // parts joined in order with no separator; the same for an external-entry
-// send with Parts). Display only: the delivered parts are out.Parts,
-// unchanged.
+// send with Parts). Display only, and from m.Parts as they are: a reply's
+// data parts, which out delivers as text, are not in it.
 func displayText(m Message, out *a2a.Message) string {
 	if m.Parts != nil {
 		return Envelope(m) + "\n\n" + liveview.DisplayText(m.Parts)
