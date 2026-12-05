@@ -347,7 +347,7 @@ kagent's convention (`ui/playwright/README.md`): drive by `data-testid` (kebab c
 They assert outcomes, not wording of model output.
 
 1. **Phase 0 (foundations and spikes):** System view loads; all four `footer-health-*` read "ok"; the Agent list contains the demo Agents; at least one recent trace has a working Grafana link.
-2. **Phase 1 (A2A), PR basic:** click `pr-new-pr-a`; `pr-cache-row-a` gets a short ID; one `session-card` appears and reaches idle; `review-item-a-101` appears. Click again; no new session card; `review-item-a-102` names the same session.
+2. **Phase 1 (A2A), PR basic:** click `pr-new-pr-a`; `pr-cache-row-a` gets a short ID; one `session-card` appears and reaches idle; `review-item-a-101` appears. Click again; no new session card; `review-item-a-102` names the same session. PR numbers are the proxy's counters and keep counting across clicks and "Forget sessions", so on a cluster that has seen earlier clicks the test reads each number from the proxy's answer to the click instead of expecting 101 and 102.
 3. **Phase 1, queueing:** click `pr-new-pr-a` three times fast; `session-queue-count` rises above 0 and returns to 0; three reviews arrive in PR order, all from one session.
 4. **Phase 1, two repos:** A and B produce two sessions; `pr-forget-sessions` then a new A click produces a third.
 5. **Phase 2 (KV):** seeded rows exist in `kv-table-pr-tips`; after a review, at least one key under the session's 8-character prefix exists; `pr-clear-kv` + `confirm-ok` empties the table.

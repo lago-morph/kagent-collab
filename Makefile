@@ -47,7 +47,8 @@ ui-test: ui/node_modules/.yarn-state.yml ## ui-component tier: Vitest component 
 
 # Runs from ui/ in the Playwright image; NODE_PATH lets test/ui-e2e resolve
 # @playwright/test from ui/node_modules. Needs the cluster up and the port-forwards.
-ui-e2e: ui/node_modules/.yarn-state.yml ## ui-e2e tier: Playwright (Chrome) against the live cluster $(CLUSTER); PHASE=n
+# Phases are cumulative: PHASE=n runs the specs of phases 0..n.
+ui-e2e: ui/node_modules/.yarn-state.yml ## ui-e2e tier: Playwright (Chrome) against the live cluster $(CLUSTER), phases 0..$(PHASE)
 	$(TOOL) playwright env NODE_PATH=$(CURDIR)/ui/node_modules UI_E2E_PHASE=$(PHASE) \
 	  node_modules/.bin/playwright test -c $(CURDIR)/test/ui-e2e/playwright.config.ts
 
