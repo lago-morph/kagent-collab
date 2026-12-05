@@ -98,6 +98,17 @@ const PartTypeKey = "kagent.dev/a2a/part-type"
 // artifacts and status message and decodes the tool's JSON result. The proxy
 // tool's result reaches the task verbatim; this never reads model text.
 func ToolResult(task *a2a.Task, tool string) (map[string]any, bool) {
+	all := ToolResults(task, tool)
+	if len(all) == 0 {
+		return nil, false
+	}
+	return all[0], true
+}
+
+// ToolResults is every successful result of a tool in the task, in order
+// (a turn that called the tool several times has several).
+func ToolResults(task *a2a.Task, tool string) []map[string]any {
+	var results []map[string]any
 	var parts []*a2a.Part
 	if task.Status.Message != nil {
 		parts = append(parts, task.Status.Message.Parts...)
@@ -105,6 +116,7 @@ func ToolResult(task *a2a.Task, tool string) (map[string]any, bool) {
 	for _, art := range task.Artifacts {
 		parts = append(parts, art.Parts...)
 	}
+parts:
 	for _, p := range parts {
 		if p == nil || p.Metadata[PartTypeKey] != "function_response" {
 			continue
@@ -122,10 +134,12 @@ func ToolResult(task *a2a.Task, tool string) (map[string]any, bool) {
 		// The Go ADK wraps an MCP tool's structured result as {output: {...}}
 		// (seen on kagent v1.0.1); plain MCP shapes are accepted too.
 		if out, ok := asMap(resp["output"]); ok {
-			return out, true
+			results = append(results, out)
+			continue
 		}
 		if sc, ok := asMap(resp["structuredContent"]); ok {
-			return sc, true
+			results = append(results, sc)
+			continue
 		}
 		if content, ok := resp["content"].([]any); ok {
 			for _, c := range content {
@@ -133,7 +147,8 @@ func ToolResult(task *a2a.Task, tool string) (map[string]any, bool) {
 				if s, ok := cm["text"].(string); ok {
 					var out map[string]any
 					if json.Unmarshal([]byte(s), &out) == nil {
-						return out, true
+						results = append(results, out)
+						continue parts
 					}
 				}
 			}
@@ -141,12 +156,13 @@ func ToolResult(task *a2a.Task, tool string) (map[string]any, bool) {
 		if s, ok := resp["result"].(string); ok {
 			var out map[string]any
 			if json.Unmarshal([]byte(s), &out) == nil {
-				return out, true
+				results = append(results, out)
+				continue
 			}
 		}
-		return resp, true
+		results = append(results, resp)
 	}
-	return nil, false
+	return results
 }
 
 // ToolCalls lists the names of the function_call parts of a task.

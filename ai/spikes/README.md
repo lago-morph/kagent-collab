@@ -126,6 +126,29 @@ Two full runs passed back to back (122 s and 118 s), with no `flaky-model` retry
 | gVisor on WSL2 | **Pass**, implied by every turn above. |
 | Node memory (`kagent-collab-p0` only; the full capacity measurement is `kc-i4u.7`) | idle **5.23 GiB** before the run (proxy, `echo-a`, `echo-b`, T15's ui-e2e sessions and the sessions of earlier runs, no turn running); peak **5.30 GiB** during the run (second run: 5.30 idle, 5.35 peak). Sampled with `docker stats` every 5 s by `hack/e2e.sh`. Idle memory creeps up by about 0.05–0.2 GiB per run, as each run leaves about a dozen idle sessions behind (phase 0 has no `demo-reset`); the freshly built cluster idled at 4.0 GiB with the proxy and Agents (T13). |
 
+## Phase 1 (A2A) e2e run on `kagent-collab-p1` (bead `kc-dtf.17`, 2026-12-05)
+
+`make acceptance PHASE=1` (e2e phases 0 and 1 in `test/e2e/phase0/` and `test/e2e/phase1/`, then ui-e2e phases 0 and 1, then the spend) on the cluster T8 deployed, at the phase-1 head with T10's ui-e2e. **Green:** `TestP0` 12 subtests (82 s), `TestP1` 13 subtests (169 s), ui-e2e 5 passed (56 s), no `flaky-model` retry. Each phase 1 test had also passed on its own before the full run (one try each, no retry). The S-OBS-2 chain is in [observability.md](observability.md).
+
+| Check | Result |
+| --- | --- |
+| `P1/async-send` | **Pass.** `mcp.tool/a2a_send` ends before `echo-b`'s `invoke_agent echo_b` starts, and before the proxy's delivery to `echo-b` is accepted. |
+| `P1/automatic-reply` | **Pass.** The reply edge from `echo-b`'s session into `echo-a`'s has `in_reply_to` = the `message_id` in `a2a_send`'s own result (read from `echo-a`'s task as the owner) and `task` = `echo-b`'s task; it is enqueued after `echo-b`'s turn ends and delivered about 1 s later (one watcher poll), and `echo-a` gets a second turn, which completes. |
+| `P1/no-reply-to-reply` | **Pass.** 10 s after `echo-a`'s reply turn: no message answers the reply (or the reply to the proxy), and `echo-b`'s session got exactly one message and one turn. |
+| `P1/fan-out-replies` | **Pass.** `echo-a` makes two `a2a_send` calls into two new `echo-b` sessions; exactly two replies come back into its session, each from its own callee with its own send's `in_reply_to`, and the two `a2a_send` results name the same two message IDs. |
+| `P1/envelope` | **Pass.** All four messages of a chain, read from `GET /ui/api/messages/{id}`, start with the glossary's envelope line: `agent=external session=-` for the external send (whose body after the blank line is the request text, byte for byte), `kagent/echo-a` with its session on the `a2a_send`, and `in_reply_to` and `task` on both replies. |
+| `P1/create-waits` | **Pass.** `a2a_send`'s result has `session_id` = the new `echo-b` session and `created: true`; the proxy's `CreateSession` span ends inside `mcp.tool/a2a_send` before its `a2a.enqueue`; the session is in the snapshot (created by `a2a_send`, parent `echo-a`, depth 1) and in kagent's owner `ListSessions` with the name `collab: echo-a → echo-b <first 8 of message_id>`. |
+| `P1/queue-order` | **Pass.** An outside turn (a `SendMessage` straight to the controller through `kagent-edge`) keeps the `echo-b` session busy; three external-entry sends then get queue positions 0, 1, 2. Attempts 2, 1, 1: the first met the busy signal once and was retried 3 s later; the others were sent 0.6–0.8 s after the previous turn ended (one `SendMessage`). Delivered in send order, nothing left in `GET /ui/api/sessions/{id}/queue`; the SSE stream showed `queueDepth` 3 and `retrying: true`. |
+| `P1/loop-guard` | **Pass.** `echo-relay` with `{"relay": 6}`: sessions at depths 1 to 4 under the root, each created by `a2a_send` from the one above with a delivered send, then a refused edge from the depth-4 session, `to` with no session, `loopGuard {limit: max_depth, value: 5, max: 4}`. The whole chain took about 10 s. `echo-relay`'s reply turns are not checked: they fail on the known reply-format issue (test-strategy.md "Test agents"). |
+| `P1/pr-first-and-cached` | **Pass.** First click after `forget-sessions` creates the repo A session and caches it; the second click goes to the cached session; two reviews, each the automatic reply from that session to the visualizer with the click's `in_reply_to`, PR number and trace. About 2.5 s from click to review. |
+| `P1/pr-rapid-clicks` | **Pass.** Three fast clicks: one session, queue positions 0, 1, 2, SSE `queueDepth` up to 3; three reviews in PR order (turn starts and review times both in order). |
+| `P1/pr-two-repos` | **Pass.** A and B each create a session, cached under its repo. |
+| `P1/one-trace-per-click` | **Pass.** Two fast clicks on B (the second queued): each trace has one root, `demo.action/pr` → `a2a.enqueue` → `a2a.deliver` → `a2a.watch`, `pr-reviewer`'s `invoke_agent pr_reviewer` (its session) between the delivery and the watch end, and the review and reply edge carry the click's trace. 32–33 spans each. |
+| Spend of `make acceptance PHASE=1` | **100 model calls, 262,710 input and 3,796 output tokens, $0.28** at Haiku's list price (5.6 min; e2e 89 calls, $0.25; ui-e2e 11 calls, $0.03), from the `generate_content` spans in Tempo (`hack/spend.sh`). Recorded in test-strategy.md "Spend cap". |
+| Node memory | idle 5.30 GiB before the e2e part, peak 5.51 GiB during it. |
+
+No prompt was changed: the T8 prompts worked on the first try for every model-driven step. The PR counter only grows while the proxy runs (another agent's ui-e2e clicks shared the cluster), so the tests read PR numbers from the click answers instead of expecting #101.
+
 ## Still open
 
 Nothing in phase 0 is waiting on the owner. The doc fixes found by these spikes are beads under epic `kc-1jk`.

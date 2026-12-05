@@ -54,14 +54,19 @@ ui-e2e: ui/node_modules/.yarn-state.yml ## ui-e2e tier: Playwright (Chrome) agai
 
 # Serial, real Haiku, against the live cluster; checks its preconditions first
 # (context, /ui/api/health all ok, key file, snapshot.phase >= PHASE) and prints
-# the node's idle and peak memory. Results: test/e2e/out/.
-e2e: ## e2e tier: go test -tags e2e for phase $(PHASE) against $(CLUSTER), serially; E2E_RUN=regex
+# the node's idle and peak memory and the model spend. Phases are cumulative:
+# every phase <= PHASE runs unless E2E_PHASES names some. Results: test/e2e/out/.
+e2e: ## e2e tier: go test -tags e2e for phases 0..$(PHASE) against $(CLUSTER), serially, then the spend; E2E_PHASES="n ..." E2E_RUN=regex
 	hack/e2e.sh
 
 # Phases are cumulative: e2e for every phase <= PHASE, then ui-e2e.
-acceptance: ## e2e for phases 0..$(PHASE), then ui-e2e; the phase's acceptance gate
+# The run's model spend (tokens and Haiku cost, from Tempo) is printed at the
+# end and written to test/e2e/out/spend-acceptance_PHASE_<n>.json.
+acceptance: ## e2e for phases 0..$(PHASE), then ui-e2e, then the run's model spend; the phase's acceptance gate
+	mkdir -p test/e2e/out && date +%s > test/e2e/out/acceptance-start
 	E2E_PHASES="$(shell seq 0 $(PHASE))" hack/e2e.sh
 	$(MAKE) ui-e2e PHASE=$(PHASE)
+	hack/spend.sh "$$(cat test/e2e/out/acceptance-start)" "acceptance PHASE=$(PHASE)" | grep -E 'SPEND|^ {8}|^(--- |ok|FAIL)'
 
 # Playwright (pinned image) drives the live UIs and records 1280x720; a pinned
 # ffmpeg image burns in the subtitles. Writes ai/demos/phase-$(PHASE)/.
