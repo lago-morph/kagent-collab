@@ -146,7 +146,7 @@ make test                      # unit, Go + Vitest
 make test-contract             # needs Docker
 make ui-test                   # Vitest + Playwright component tests
 make e2e PHASE=3               # e2e for phase 3 only (cluster must be up and seeded)
-make ui-e2e PHASE=3
+make ui-e2e PHASE=3            # ui-e2e for phases 0..3 (phases are cumulative)
 make acceptance PHASE=3        # e2e + ui-e2e for phases 0..3
 ```
 

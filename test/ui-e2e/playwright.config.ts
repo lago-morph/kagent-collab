@@ -5,15 +5,20 @@
 //
 // Run with `make ui-e2e PHASE=n`. It runs in the pinned Playwright image
 // (hack/tool.sh, host networking) from ui/, so @playwright/test resolves from
-// ui/node_modules through NODE_PATH; UI_E2E_PHASE picks the phase directory.
+// ui/node_modules through NODE_PATH. Phases are cumulative (test-strategy.md):
+// UI_E2E_PHASE=n runs the specs in phase0/ up to phase<n>/, in phase order.
 import { defineConfig, devices } from "@playwright/test";
 import path from "node:path";
 
-const phase = process.env.UI_E2E_PHASE ?? "0";
+const phase = Number(process.env.UI_E2E_PHASE ?? "0");
+if (!Number.isInteger(phase) || phase < 0) throw new Error(`UI_E2E_PHASE: want a phase number, got ${process.env.UI_E2E_PHASE}`);
 const here = __dirname;
+const phases = Array.from({ length: phase + 1 }, (_, i) => i);
 
 export default defineConfig({
-  testDir: path.join(here, `phase${phase}`),
+  testDir: here,
+  // Files run in path order, so phase0/ comes before phase1/ (one worker).
+  testMatch: phases.map((n) => `phase${n}/**/*.spec.ts`),
   outputDir: path.join(here, "out", "results"),
   fullyParallel: false,
   workers: 1,
