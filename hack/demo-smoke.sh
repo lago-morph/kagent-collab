@@ -5,6 +5,7 @@
 # (deleted on exit), so no port-forward is needed. The owner JWT is never printed.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+PHASE=${PHASE:-0}
 
 CURL_IMAGE=curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
 POD=kagent-collab-smoke
@@ -142,7 +143,8 @@ dry_run() {
   local f files=(
     deploy/manifests/collab/kagent-front.yaml deploy/manifests/collab/rbac.yaml
     deploy/manifests/collab/proxy.yaml deploy/manifests/collab/remotemcpserver.yaml
-    deploy/manifests/demo/modelconfig.yaml test/e2e/manifests/echo.yaml
+    deploy/manifests/demo/modelconfig.yaml deploy/manifests/demo/pr-reviewer.yaml
+    test/e2e/manifests/echo.yaml test/e2e/manifests/echo-relay.yaml
     deploy/manifests/edge/gateway.yaml deploy/manifests/edge/httproutes.yaml deploy/manifests/edge/tracing-policy.yaml
     deploy/manifests/observability/namespace.yaml deploy/manifests/observability/otel-lgtm.yaml
     deploy/manifests/observability/collab-collector.yaml
@@ -156,19 +158,39 @@ check manifests-dry-run "" dry_run
 # trusted-proxy owner probe passed and the Agent informer synced.
 check proxy-readyz "" in_pod curl -fsS --max-time 5 http://kagent-collab.kagent.svc.cluster.local:8090/readyz
 
+# The phase's Agents (hack/lib.sh phase_agents) and the collab tools each lists:
+# echo-a and echo-b [collab_whoami, collab_list], plus a2a_send from phase 1
+# (A2A); from phase 1 also pr-reviewer [collab_whoami] (role reviewer) and
+# echo-relay [a2a_send]. Each must be Ready=True on kagent-default with
+# collab-haiku and its prompt key from the phase's render.
+agent_tools() { # <agent> -> its collab tools in PHASE, as a sorted JSON array
+  case $1 in
+    echo-a|echo-b) if (( PHASE >= 1 )); then echo '["a2a_send","collab_list","collab_whoami"]'; else echo '["collab_list","collab_whoami"]'; fi ;;
+    pr-reviewer)   echo '["collab_whoami"]' ;;
+    echo-relay)    echo '["a2a_send"]' ;;
+  esac
+}
 agents_ready() {
-  local a j bad=()
-  for a in echo-a echo-b; do
-    j=$(k -n kagent get agents.api.kagent.dev "$a" -o json) || return 1
-    jq -e '([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length > 0)
+  local a j tools key bad=() summary=()
+  for a in $(phase_agents); do
+    j=$(k -n kagent get agents.api.kagent.dev "$a" -o json) || { bad+=("$a: missing"); continue; }
+    tools=$(agent_tools "$a") key=$(prompt_key "$a")
+    jq -e --argjson tools "$tools" --arg key "$key" '([.status.conditions[]? | select(.type=="Ready" and .status=="True")] | length > 0)
            and .spec.harnessRef.name == "kagent-default"
            and .spec.template.inline.modelConfig.name == "collab-haiku"
+           and .spec.template.inline.systemPromptFrom.key == $key
+           and (.spec.template.inline.tools | length == 1)
            and (.spec.template.inline.tools[0].mcp.server.name == "collab")
-           and (.spec.template.inline.tools[0].mcp.tools | sort == ["collab_list","collab_whoami"])' <<<"$j" >/dev/null \
-      || bad+=("$a: $(jq -c '[.status.conditions[]? | "\(.type)=\(.status)"]' <<<"$j")")
+           and (.spec.template.inline.tools[0].mcp.tools | sort == $tools)' <<<"$j" >/dev/null \
+      || { bad+=("$a: $(jq -c '{conditions: [.status.conditions[]? | "\(.type)=\(.status)"], key: .spec.template.inline.systemPromptFrom.key, tools: .spec.template.inline.tools}' <<<"$j")"); continue; }
+    summary+=("$a $(jq -r 'join(",")' <<<"$tools") ($key)")
   done
+  if (( PHASE >= 1 )); then
+    [[ $(k -n kagent get agents.api.kagent.dev pr-reviewer -o jsonpath='{.metadata.labels.collab\.kagent\.dev/role}' 2>/dev/null) == reviewer ]] \
+      || bad+=("pr-reviewer: label collab.kagent.dev/role is not reviewer")
+  fi
   (( ${#bad[@]} == 0 )) || { echo "${bad[*]}"; return 1; }
-  echo "echo-a, echo-b Ready=True on kagent-default with collab-haiku, tools [collab_whoami, collab_list] from collab"
+  echo "Ready=True on kagent-default with collab-haiku: $(IFS=';'; echo "${summary[*]}")"
 }
 check agents-ready "" agents_ready
 
@@ -200,6 +222,21 @@ image_head() {
 }
 check proxy-image-head "" image_head
 
+# The proxy runs the phase demo-up rendered into its config: the snapshot reports
+# PHASE, and the ConfigMap has the cluster's loop-guard values (plans/phase-1.md
+# owner decision 2).
+proxy_phase() {
+  local got cfg
+  got=$(in_pod curl -fsS http://kagent-collab.kagent.svc.cluster.local:8090/ui/api/snapshot | jq -r .phase) || return 1
+  [[ $got == "$PHASE" ]] || { echo "snapshot.phase is $got, want $PHASE"; return 1; }
+  cfg=$(k -n kagent get configmap kagent-collab -o jsonpath='{.data.config\.yaml}') || return 1
+  grep -qx 'phase: '"$PHASE" <<<"$cfg" || { echo "ConfigMap kagent-collab has no 'phase: $PHASE' line"; return 1; }
+  grep -qx '    maxDepth: 4' <<<"$cfg" && grep -qx '    maxFanoutPerRoot: 8' <<<"$cfg" \
+    || { echo "ConfigMap kagent-collab lacks a2a.loopGuard maxDepth 4, maxFanoutPerRoot 8"; return 1; }
+  echo "snapshot.phase $got; ConfigMap phase $PHASE, a2a.loopGuard maxDepth 4, maxFanoutPerRoot 8"
+}
+check proxy-phase "" proxy_phase
+
 check proxy-ui "" in_pod sh -c 'curl -fsS http://kagent-collab.kagent.svc.cluster.local:8090/ui/ | grep -q "<div id=\"root\"" && echo "/ui/ serves the embedded app"'
 
 route_writers() {
@@ -210,6 +247,25 @@ route_writers() {
   echo "HTTPRoute collab-writers ResolvedRefs=True (backend kagent-collab:8090)"
 }
 check httproute-collab-writers "" route_writers
+
+# The image preload (step images): every running container whose image is not
+# kagent's or Substrate's own (ghcr.io/kagent-dev), Kubernetes' (registry.k8s.io,
+# kindest) or the proxy's (kagent-collab) is on deploy/kind/preload-images.txt,
+# and runs at its pinned digest.
+preloaded() {
+  local list want bad=() n=0 img id
+  list=$(grep -Ev '^[[:space:]]*(#|$)' "$ROOT/deploy/kind/preload-images.txt")
+  while read -r img id; do
+    case $img in ghcr.io/kagent-dev/*|registry.k8s.io/*|docker.io/kindest/*|kindest/*|kagent-collab:*) continue ;; esac
+    want=$(awk -v n="${img%@*}" '{ r = $0; sub(/@.*/, "", r); if (r == n) print }' <<<"$list")
+    if [[ -z $want ]]; then bad+=("$img is not on preload-images.txt"); continue; fi
+    [[ $id == *"@${want#*@}" ]] || { bad+=("$img runs $id, preload pins ${want#*@}"); continue; }
+    n=$((n + 1))
+  done < <(k get pods -A -o json | jq -r '.items[].status | (.containerStatuses // []) + (.initContainerStatuses // []) | .[] | "\(.image | sub("^docker.io/(library/)?"; "")) \(.imageID)"' | sort -u)
+  (( ${#bad[@]} == 0 )) || { echo "${bad[*]}"; return 1; }
+  echo "$n third-party image(s) running, all preloaded at their pinned digests"
+}
+check preloaded-images "" preloaded
 
 # A wrong bin/kagent checksum stops `make demo-up` before it touches anything.
 mismatch() {

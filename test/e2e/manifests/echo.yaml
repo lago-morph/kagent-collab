@@ -1,10 +1,13 @@
 # The test Agents echo-a and echo-b (test-strategy.md "Test agents",
 # deployment-spec 2.9), applied by `make demo-up` step agents. Both run on
-# kagent's own Harness kagent-default with ModelConfig collab-haiku and list
-# only the phase-0 collab tools (plans/phase-0.md, decision 14); phase 1 (A2A)
-# adds a2a_send and its own prompt keys. Prompts come from ConfigMap
-# collab-test-prompts (test/e2e/manifests/prompts/<agent>.p<n>.md), written by
-# the same step.
+# kagent's own Harness kagent-default with ModelConfig collab-haiku. Prompts come
+# from ConfigMap collab-test-prompts (test/e2e/manifests/prompts/<agent>.p<n>.md),
+# written by the same step. This file is the phase 1 (A2A) form: tools
+# [collab_whoami, collab_list, a2a_send] and the .p1.md prompts. Step agents
+# renders it for PHASE: each prompt key becomes the newest <agent>.p<n>.md with
+# n <= PHASE, and in phase 0 (foundations), whose proxy has no a2a_send, the
+# tool is dropped from the list. Each phase's prompt is a superset of the one
+# before, so the earlier phases' e2e tests still pass (plans/phase-1.md §3).
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
@@ -16,12 +19,12 @@ spec:
   template:
     inline:
       modelConfig: {name: collab-haiku}
-      description: Test agent A. Calls a collab tool when asked and reports the result.
-      systemPromptFrom: {name: collab-test-prompts, key: echo-a.p0.md}
+      description: Test agent A. Calls a collab tool when asked, sends to echo-b when asked, and reports the result.
+      systemPromptFrom: {name: collab-test-prompts, key: echo-a.p1.md}
       tools:
       - mcp:
           server: {kind: RemoteMCPServer, name: collab}
-          tools: [collab_whoami, collab_list]
+          tools: [collab_whoami, collab_list, a2a_send]
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
@@ -35,8 +38,8 @@ spec:
     inline:
       modelConfig: {name: collab-haiku}
       description: Test agent B. Answers with one line of text.
-      systemPromptFrom: {name: collab-test-prompts, key: echo-b.p0.md}
+      systemPromptFrom: {name: collab-test-prompts, key: echo-b.p1.md}
       tools:
       - mcp:
           server: {kind: RemoteMCPServer, name: collab}
-          tools: [collab_whoami, collab_list]
+          tools: [collab_whoami, collab_list, a2a_send]

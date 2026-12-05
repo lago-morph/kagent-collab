@@ -14,12 +14,27 @@ RUN corepack yarn install --immutable
 COPY ui/ ./
 RUN corepack yarn build
 
-# 2. Proxy: embed the UI and build a static binary.
-FROM ${GO_IMAGE} AS proxy
+# 2a. Go modules, downloaded once per go.mod/go.sum change.
+FROM ${GO_IMAGE} AS modules
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
+
+# 2b. The list of third-party packages the proxy imports. This stage reruns on
+# every source change, but its output changes only when the imports do.
+FROM modules AS deplist
+COPY . .
+RUN go list -e -deps -f '{{if not .Standard}}{{if not .Module.Main}}{{.ImportPath}}{{end}}{{end}}' ./cmd/collab-proxy > /deps.txt
+
+# 2c. Proxy: compile those packages first, in a layer the classic builder keeps
+# while /deps.txt is unchanged (no BuildKit cache mounts here), so a source
+# change recompiles only our own packages (bead kc-ef8.22). Same flags as the
+# final build, so its build cache hits. Then embed the UI and build a static
+# binary.
+FROM modules AS proxy
+COPY --from=deplist /deps.txt /deps.txt
+RUN xargs go build -trimpath < /deps.txt
 COPY . .
 COPY --from=ui /src/ui/dist/ internal/admin/uidist/
 # The git sha of the build, reported as service.version (make proxy-image passes
