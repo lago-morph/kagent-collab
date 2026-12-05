@@ -1,0 +1,26 @@
+# Agent pr-reviewer, scenario A (PR review), applied by `make demo-up` step
+# agents from phase 1 (A2A) (deployment-spec 2.9, agents-and-harness.md). Its
+# prompt is demo/prompts/pr-reviewer.p<n>.md in ConfigMap collab-prompts, written
+# by the same step, which also sets the key to the newest prompt for PHASE.
+# Tools: agents-and-harness.md lists collab_whoami, kv_get, kv_list, kv_put and
+# object_fetch; phase 1 lists only collab_whoami, because the proxy serves the
+# KV tools from phase 2 (KV) and object_fetch from phase 5 (objects). It never
+# sends: its review is its automatic reply. No access annotation: PR requests
+# come through the external entry, which no annotation governs.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: pr-reviewer
+  namespace: kagent
+  labels: {collab.kagent.dev/role: reviewer}
+spec:
+  harnessRef: {name: kagent-default}
+  template:
+    inline:
+      modelConfig: {name: collab-haiku}
+      description: Reviews pull requests for the fictional repos A and B, one session per repo.
+      systemPromptFrom: {name: collab-prompts, key: pr-reviewer.p1.md}
+      tools:
+      - mcp:
+          server: {kind: RemoteMCPServer, name: collab}
+          tools: [collab_whoami]

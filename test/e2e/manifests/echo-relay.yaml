@@ -1,0 +1,23 @@
+# Test Agent echo-relay (glossary; plans/phase-1.md, owner decision 3), for the
+# phase 1 (A2A) e2e test P1/loop-guard only. Given {"relay": n} with n > 0 it
+# calls a2a_send to itself with {"relay": n-1}, so a chain grows one hop per turn
+# until the loop guard refuses it. Applied by `make demo-up` step agents from
+# phase 1; its prompt is test/e2e/manifests/prompts/echo-relay.p1.md in
+# ConfigMap collab-test-prompts.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: echo-relay
+  namespace: kagent
+  labels: {collab.kagent.dev/role: test}
+spec:
+  harnessRef: {name: kagent-default}
+  template:
+    inline:
+      modelConfig: {name: collab-haiku}
+      description: Test agent for the loop guard. Relays a countdown to itself with a2a_send.
+      systemPromptFrom: {name: collab-test-prompts, key: echo-relay.p1.md}
+      tools:
+      - mcp:
+          server: {kind: RemoteMCPServer, name: collab}
+          tools: [a2a_send]

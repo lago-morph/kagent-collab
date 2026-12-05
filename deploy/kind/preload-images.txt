@@ -1,0 +1,33 @@
+# The image preload (deployment-spec 2.10, plans/phase-1.md owner decision 5,
+# bead kc-ef8.22): every third-party image the stack runs, pinned by digest.
+# `make demo-up` step images pulls each one into the host's Docker once and puts
+# it on the kind node, so a rebuild needs the network for these only the first
+# time. kagent's and Substrate's own images (ghcr.io/kagent-dev/...) stay with
+# `kagent install`.
+#
+# One `<repo>:<tag>@sha256:<digest>` per line. The digest is the one the
+# manifests and charts pin (for multi-platform images, the index digest); for
+# the agentgateway images, whose chart names the tag only, it is the digest
+# v1.7.0 resolved to. demo-smoke's preloaded-images check fails if a running pod
+# uses a third-party image that is not on this list.
+
+# observability (deploy/manifests/observability)
+grafana/otel-lgtm:0.41.2@sha256:79dbbe04d810bfe93fd0310610a1643ba4ed420e7432143a810e71e9cba2541e
+otel/opentelemetry-collector-contrib:0.141.0@sha256:b14234c4bc1b7364629af272e564913bb57bdc9736d45b8b6db5ab3417dc75f9
+
+# kagent-front (deploy/manifests/collab/kagent-front.yaml)
+nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de
+
+# agentgateway v1.7.0: the controller, and the data plane of Gateway kagent-edge
+# and of Substrate's egress gateway
+cr.agentgateway.dev/controller:v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8
+cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+
+# third-party images that `kagent install` v1.0.1 pins: Postgres, RustFS and
+# the RustFS bucket-init Job
+postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+amazon/aws-cli:2.38.5@sha256:c8156a0e74e13929a42d7e60f0d4e14e7d28d980cd21822505d4bff80e5460c1
+
+# demo-smoke's curl pod (hack/demo-smoke.sh)
+curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40

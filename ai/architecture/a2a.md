@@ -241,7 +241,7 @@ type RootRecord struct { Root string; SessionsCreated int } // the root itself i
 
 ## Loop guard
 
-It exists only to cap spend. All values come from config, read once when the proxy starts; a change is a ConfigMap edit plus a restart (plans/phase-1.md, owner decision 2). There is no hot reload.
+It exists only to cap spend. All values come from config, read once when the proxy starts; a change is an edit of `deploy/manifests/collab/config/config.yaml` plus `make demo-up`, which rewrites the ConfigMap and so restarts the proxy (plans/phase-1.md, owner decision 2). There is no hot reload. The kind cluster runs `maxDepth: 4` and `maxFanoutPerRoot: 8` as its only config, because the demo and the e2e tests share it ([deployment-spec.md](../deployment-spec.md) §2.8).
 
 | Key | Default | Meaning |
 | --- | --- | --- |

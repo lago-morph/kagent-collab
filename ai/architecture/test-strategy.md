@@ -96,7 +96,7 @@ To make the model's part predictable:
 - **Timeouts are generous and explicit.** One turn ≤ 90 s, one scenario step ≤ 3 min, polled every 2 s.
 - **Isolation.** Each test starts with `POST /ui/api/demo/forget-sessions` for its scenario and clears the KV stores it uses (then re-seeds from fixtures if needed). It uses fresh alert IDs and PR numbers. Tests run **serially** (`-p 1 -parallel 1`), so busy sessions and spend are predictable.
 - **One retry for model variance.** A test whose model-driven assertion fails reruns once, from a clean state. It is marked `flaky-model` in the report. If it fails twice, it fails. Proxy-side assertions, such as queue order, setup order and denials in enforce mode, never retry.
-- **Spend cap.** The e2e proxy config lowers the loop guard (max depth 4, fan-out 8 per root), so a runaway agent loop stops fast. A full `make acceptance PHASE=7` run is expected to cost well under $2 on Haiku (an estimate, to be measured in phase 1 (A2A)). A trivial kagent-harness turn sends about 1.9k input tokens, about a tenth of what the Claude harness sent, so the real figure should be lower.
+- **Spend cap.** The cluster's proxy config, which the demo and the e2e tests share, lowers the loop guard (max depth 4, fan-out 8 per root), so a runaway agent loop stops fast. A full `make acceptance PHASE=7` run is expected to cost well under $2 on Haiku (an estimate, to be measured in phase 1 (A2A)). A trivial kagent-harness turn sends about 1.9k input tokens, about a tenth of what the Claude harness sent, so the real figure should be lower.
 - **On failure** the test saves to `test/e2e/out/<test>/`:
   - the `/ui/api/snapshot` JSON;
   - the test window's Loki logs for namespaces `kagent` (controller and proxy) and `ate-system`;
@@ -105,11 +105,14 @@ To make the model's part predictable:
 
 ### Test agents
 
-Besides the demo agents, phase 0 and 1 use two minimal kagent-harness Agents (Harness `kagent-default`, ModelConfig `collab-haiku`):
-- `echo-a`: told to send its input to `echo-b` with `a2a_send`, then end its turn. When a reply arrives, it answers in one line and makes no tool calls.
-- `echo-b`: told to answer with one line of text. Its turn output is the automatic reply; it never calls `a2a_send`.
+Besides the demo agents, the e2e tests use minimal kagent-harness test Agents (Harness `kagent-default`, ModelConfig `collab-haiku`, label `collab.kagent.dev/role: test`):
+- `echo-a`: told to call a tool, it calls exactly that tool once and answers with the result as one line of JSON. From phase 1 (A2A): told to send something to `echo-b`, it calls `a2a_send` once with exactly that message and ends its turn; told to send several times, it calls `a2a_send` once per send, each without `session_id`. When a `kind=reply` message arrives, it answers in one line and makes no tool calls.
+- `echo-b`: answers with one line of text. Its turn output is the automatic reply; it never calls `a2a_send`.
+- `echo-relay` (phase 1 (A2A) on, for `P1/loop-guard` only): the body is `{"relay": n}`; if n > 0 it calls `a2a_send(agent: echo-relay, message: {"relay": n-1})` exactly once and answers `sent`; if n = 0 it answers `done`; a `kind=reply` message gets one line and no tool calls. Its tools are `[a2a_send]`.
 
-They are in `test/e2e/manifests/` (`echo.yaml`, prompts in `prompts/<agent>.p<n>.md`). They make A2A and queue tests depend on the model as little as possible. In phase 0 (foundations) they list only `collab_whoami` and `collab_list` (no `a2a_send` yet): told to call a tool, they call it once and answer with its result as one line of JSON; otherwise one short line.
+They are in `test/e2e/manifests/` (`echo.yaml`, `echo-relay.yaml`, prompts in `prompts/<agent>.p<n>.md`). They make A2A and queue tests depend on the model as little as possible. In phase 0 (foundations) `echo-a` and `echo-b` list only `collab_whoami` and `collab_list`; from phase 1 they also list `a2a_send`, and `make demo-up` picks the `.p1.md` prompts. Each later prompt keeps every rule of the one before (a `make test` lint), so the phase 0 e2e tests still pass on a later phase's cluster.
+
+Measured on phase 1's cluster when T8 deployed them (one try each): `echo-a` → `echo-b` → reply into `echo-a` worked; `{"relay": 6}` gave hops 1 to 4 delivered and the send at hop 5 refused with `quota_exceeded`, `limit: max_depth`, value 5, max 4. But every `kind=reply` turn of `echo-relay` ended `TASK_STATE_FAILED`, with "no function call event found for function responses ids" from the Go ADK: the reply carries the callee's tool-call and tool-result parts verbatim, and the caller's runtime refuses a function response whose call is not in its own history. `echo-a`'s reply turn passed because `echo-b` calls no tool. The e2e tests must not assert that such a reply turn succeeds.
 
 ## Playwright
 
@@ -170,7 +173,7 @@ Each line is one e2e test (`e2e: P<n>/<case>`) unless it is marked `ui-e2e`. Pha
   - spans from controller, runtime, proxy and agentgateway (agentgateway is required: owner decision, 2026-11-30);
   - one trace for a demo action. Phase 0 has no demo buttons, so a request through the proxy's external entry is the demo action: its trace runs from the proxy's root span through the controller and the runtime turn to `mcp.tool/collab_whoami`. A request through `kagent-edge` gives one trace with agentgateway's span above the controller's;
   - Loki has lines from `kagent`, `ate-system`, `agentgateway-system` and the proxy.
-- `P0/identity-one-audience`, `P0/turn-end-lag` (S-OBS-3) and `P0/edge-routing`: see [plans/phase-0.md](../plans/phase-0.md) §6.
+- `P0/identity-one-audience`, `P0/turn-end-lag` (S-OBS-3) and `P0/edge-routing`: see [plans/phase-0.md](../plans/phase-0.md) §6. Since phase 1 (A2A), where `pr-reviewer` exists, `P0/edge-routing` probes `/agents/kagent/pr-reviewer` with a `GetTask`, which only the proxy answers with its own shape (`-32004`, `collab_code` `invalid_argument`, "only SendMessage is served here") whether the Agent exists or not; the phase 0 plan's `not_found` check held only while it didn't.
 - In Go, each `e2e: P0/<case>` is the subtest `TestP0/<case>` of `test/e2e/phase0` (run one with `make e2e PHASE=0 E2E_RUN='TestP0/whoami'`); `P0/telemetry` has the subtests `one-trace` (S-OBS-1 and the phase-0 S-OBS-2, 5 runs), `edge-trace` and `central-logs` (S-OBS-6). Measured numbers go to `test/e2e/out/results.json` and the node memory to `test/e2e/out/memory.json`.
 - `ui-e2e: P0/system-view`: `/ui/system` shows health all ok, the Agent list and at least one recent trace (from an external-entry request) with a working Grafana link.
 - `ui-e2e: P0/kagent-sidebar`: a proxy-created session shows in the kagent UI sidebar, through `kagent-front`.

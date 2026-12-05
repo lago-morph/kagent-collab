@@ -122,8 +122,11 @@ export async function lokiLineCount(request: APIRequestContext, grafana: string,
   return (body.data.result as { values: unknown[] }[]).reduce((n, s) => n + s.values.length, 0);
 }
 
+// Opens /ui/system directly: /ui/ lands on the System view only in phase 0
+// (foundations); from phase 1 (A2A) it lands on the PR tab (ui/src/App.tsx), and
+// this phase 0 test also runs on later phases' clusters.
 export async function openSystemView(page: Page) {
-  await page.goto(`${PROXY_URL}/ui/`);
+  await page.goto(`${PROXY_URL}/ui/system`);
   await expect(page).toHaveURL(/\/ui\/system$/);
   await expect(page.getByTestId("system-view")).toBeVisible();
   await expect(page.getByTestId("connection-status")).toHaveAttribute("data-state", "live");

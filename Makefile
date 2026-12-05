@@ -82,7 +82,7 @@ demo-preflight: ## host checks of deployment-spec 2.1; never fixes anything
 bin/kagent: ## download the kagent CLI v1.0.1 into bin/ and verify its pinned SHA-256
 	hack/get-kagent.sh
 
-demo-up: ## build kind cluster $(CLUSTER) from nothing (or converge it), proxy and test Agents included; PHASE=n
+demo-up: ## build kind cluster $(CLUSTER) from nothing (or converge it): image preload, proxy and the phase's Agents; PHASE=n
 	hack/get-kagent.sh
 	hack/preflight.sh
 	hack/demo-up.sh
@@ -90,7 +90,7 @@ demo-up: ## build kind cluster $(CLUSTER) from nothing (or converge it), proxy a
 demo-down: ## delete kind cluster $(CLUSTER), its kubeconfig file, and the port-forward units if they point at it
 	hack/demo-down.sh
 
-demo-smoke: ## deploy smoke checks on $(CLUSTER) (cluster, observability, kagent, edge, front, proxy, test Agents)
+demo-smoke: ## deploy smoke checks on $(CLUSTER) (cluster, observability, kagent, edge, front, proxy, the phase's Agents, preloaded images); PHASE=n
 	hack/demo-smoke.sh
 
 demo-forward: ## install and (re)start the port-forward units (localhost 8082, 8090, 3000, 8088), pointed at $(CLUSTER)

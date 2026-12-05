@@ -1,8 +1,12 @@
 # The proxy config, /etc/collab/config.yaml (ConfigMap kagent-collab, written by
 # hack/demo-up.sh step proxy from this file). Keys and defaults: glossary
-# "Config keys"; an unknown key stops the proxy at startup. Phase 0
-# (foundations) sets these; everything else takes the glossary default.
-phase: 0
+# "Config keys"; an unknown key stops the proxy at startup. Everything not set
+# here takes the glossary default.
+#
+# `phase` is not in this file: step proxy writes `phase: <PHASE>` in front of it,
+# so mcp.tools follows the phase (config.ToolsForPhase: [core] in phase 0
+# (foundations), [core, a2a] from phase 1 (A2A)). Don't set mcp.tools here; an
+# explicit list would win over the phase.
 grafanaBaseUrl: http://localhost:3000/grafana
 telemetry:
   otlpEndpoint: collab-collector.observability.svc.cluster.local:4317
@@ -17,5 +21,11 @@ owner:
   tokenFile: /etc/collab/identity/token
 kagent:
   controllerAddr: kagent-controller.kagent.svc.cluster.local:8083
-mcp:
-  tools: [core]
+a2a:
+  # The cluster's only loop-guard values, the lowered e2e ones: the demo and the
+  # e2e tests share the cluster, and neither scenario comes near them
+  # (plans/phase-1.md, owner decision 2). Read once at start; a change is an
+  # edit here plus `make demo-up`, which restarts the proxy.
+  loopGuard:
+    maxDepth: 4
+    maxFanoutPerRoot: 8
