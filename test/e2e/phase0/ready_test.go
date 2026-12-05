@@ -61,22 +61,28 @@ func newTraceparent() (traceID, spanID, header string) {
 }
 
 // testEdgeRouting is e2e: P0/edge-routing (deployment-spec §4): through
-// kagent-edge, /agents/kagent/pr-reviewer reaches the proxy (its own
-// not_found shape: the Agent arrives in phase 1 (A2A)), and
+// kagent-edge, /agents/kagent/pr-reviewer reaches the proxy, and
 // /agents/kagent/echo-a reaches the controller (kagent's own error shape,
 // and a trace with agentgateway and kagent-controller spans and no proxy span).
+//
+// The pr-reviewer probe is a GetTask, which only the proxy's external entry
+// answers with its own shape (-32004, data.collab_code invalid_argument, "only
+// SendMessage is served here"), whether the Agent exists or not: it exists
+// from phase 1 (A2A), and this test also runs on later phases' clusters. A
+// GetTask creates no session and starts no turn.
 func testEdgeRouting(t *testing.T) {
 	c := e2ekit.Begin(t)
 	ctx := context.Background()
 
 	// pr-reviewer -> HTTPRoute collab-writers -> the proxy's external entry.
 	rpcErr, err := e2ekit.RPC(ctx, c.EdgeURL+"/agents/kagent/pr-reviewer", map[string]string{"A2A-Version": "1.0"},
-		e2ekit.SendMessageBody("edge routing check", ""), nil)
+		[]byte(`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"edge-routing-no-such-task"}}`), nil)
 	if err != nil {
 		t.Fatalf("pr-reviewer through kagent-edge: %v", err)
 	}
-	if rpcErr == nil || rpcErr.Code != -32001 || rpcErr.CollabCode() != "not_found" {
-		t.Fatalf("pr-reviewer through kagent-edge = %v, want the proxy's -32001 with data.collab_code not_found", rpcErr)
+	if rpcErr == nil || rpcErr.Code != -32004 || rpcErr.CollabCode() != "invalid_argument" ||
+		!strings.Contains(rpcErr.Message, "only SendMessage is served here") {
+		t.Fatalf("pr-reviewer through kagent-edge = %v, want the proxy's -32004 with data.collab_code invalid_argument (only SendMessage is served here)", rpcErr)
 	}
 	e2ekit.Record(t, "pr_reviewer", rpcErr.Error())
 
